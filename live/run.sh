@@ -9,11 +9,13 @@
 #   live/run.sh --calibrate    # start with measuring the lens
 #   live/run.sh --help         # every option
 #
-# Stop it with Ctrl-C. The first run also builds, which is slow, unless
-# bench/run.sh has built already.
+# Stop it with Ctrl-C. On 64-bit ARM, such as the Pi, it downloads a ready-built
+# image. Anywhere else the first run compiles, which is slow.
 #
 # Environment:
 #   DMVIO_DATA    where the lens calibration is kept (default ~/dmvio-data)
+#   DMVIO_IMAGE   the ready-built image to use, or "build" to compile this
+#                 checkout (default on 64-bit ARM: the newest published one)
 #   DMVIO_JOBS    compiler jobs (default: what the memory allows)
 #   LIVE_CAMERA   the camera (default: the Arducam OV9281, or else the first one)
 #   LIVE_ADDRESS  the address to serve on (default: Tailscale's if it is up,
@@ -23,7 +25,12 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="${DMVIO_DATA:-$HOME/dmvio-data}"
-IMAGE=normallaw-dm-vio-live
+DMVIO_IMAGE="${DMVIO_IMAGE:-}"
+if [ -z "$DMVIO_IMAGE" ] && [ "$(uname -m)" = aarch64 ]; then
+  DMVIO_IMAGE=ghcr.io/sarossilli/normallaw-dm-vio:master
+fi
+[ "$DMVIO_IMAGE" != build ] || DMVIO_IMAGE=
+IMAGE="${DMVIO_IMAGE:-normallaw-dm-vio-live}"
 PORT="${LIVE_PORT:-8090}"
 # shellcheck source=bench/build.sh
 . "$HERE/bench/build.sh"
@@ -31,7 +38,7 @@ PORT="${LIVE_PORT:-8090}"
 for arg in "$@"; do
   case "$arg" in
     -h|--help)
-      build live "$IMAGE" > /dev/null
+      get_image live "$IMAGE" > /dev/null
       exec "${DOCKER[@]}" run --rm "$IMAGE" --help ;;
   esac
 done
@@ -53,7 +60,7 @@ else
   open="$(hostname -I | awk '{print $1}')"
 fi
 
-build live "$IMAGE"
+get_image live "$IMAGE"
 
 echo
 echo "==> Open http://$open:$PORT in a browser on your laptop."

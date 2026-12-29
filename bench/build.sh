@@ -13,11 +13,18 @@ fi
 
 mkdir -p "$DATA"
 
-# build TARGET IMAGE
-build() {
+# get_image TARGET IMAGE: compile it, or download it if DMVIO_IMAGE names one.
+get_image() {
   local free_gb mem_gb jobs
   free_gb=$(( $(df --output=avail -k "$DATA" | tail -1) / 1048576 ))
   [ "$free_gb" -ge 10 ] || die "needs 10 GB free in $DATA, and there is $free_gb"
+
+  if [ -n "${DMVIO_IMAGE:-}" ]; then
+    echo "==> Using $2"
+    # Offline, or an image only this computer has: use the copy that is here.
+    "${DOCKER[@]}" pull "$2" || "${DOCKER[@]}" image inspect "$2" > /dev/null
+    return
+  fi
 
   # GTSAM's templates take close to 2 GB per compiler job. More jobs than
   # memory gets the build killed part way.

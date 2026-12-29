@@ -15,20 +15,22 @@
 # Environment:
 #   DMVIO_DATA   where recordings and results go (default ~/dmvio-data)
 #   DMVIO_JOBS   compiler jobs (default: what the memory allows)
+#   DMVIO_IMAGE  use this ready-built image and compile nothing, for example
+#                ghcr.io/sarossilli/normallaw-dm-vio:master (64-bit ARM only)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="${DMVIO_DATA:-$HOME/dmvio-data}"
-IMAGE=normallaw-dm-vio
+IMAGE="${DMVIO_IMAGE:-normallaw-dm-vio}"
 
 # shellcheck source=bench/build.sh
 . "$HERE/bench/build.sh"
-build bench "$IMAGE"
+get_image bench "$IMAGE"
 
 run() {
   # Its own user, so that results are not owned by root. No network settings,
   # no devices and nothing privileged: this never talks to the drone.
-  "${DOCKER[@]}" run --rm --init --user "$(id -u):$(id -g)" \
+  "${DOCKER[@]}" run --rm --init --entrypoint python3 --user "$(id -u):$(id -g)" \
     -v "$DATA:/data" -v /sys:/sys:ro "$IMAGE" "$@"
 }
 
