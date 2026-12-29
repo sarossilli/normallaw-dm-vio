@@ -29,6 +29,13 @@ far one, and the size it assumes drifts. It never talks to the flight controller
 If tracking is lost for a second it starts again with an empty map. DSO cannot
 find its old place.
 
+## Depth and obstacles
+
+On an RK3588 with Rockchip's kernel, such as the Pi, it also guesses the depth of
+the whole picture and marks what is nearer than about 4 metres as cubes in the
+map. It is a guess, for looking at only. [depth/README.md](../depth/README.md)
+says how it works and how far to trust it. `LIVE_DEPTH=0 live/run.sh` leaves it out.
+
 ## Settings
 
 `live/run.sh --help` has them all. The usual ones:

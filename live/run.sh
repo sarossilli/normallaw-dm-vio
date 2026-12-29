@@ -21,6 +21,9 @@
 #   LIVE_ADDRESS  the address to serve on (default: Tailscale's if it is up,
 #                 or else every network this computer is on)
 #   LIVE_PORT     default 8090
+#   LIVE_DEPTH    also guess depth and mark obstacles, on the NPU: 0 for off
+#                 (default: on, where there is an RK3588's NPU)
+#   DEPTH_IMAGE   the image for that (default: the newest published one)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -71,6 +74,36 @@ echo
 
 # /dev is shared so that the camera can be unplugged and plugged in again. The
 # cgroup rule still limits the container to video devices (major number 81).
+# The NPU, as Rockchip's own kernel shows it. Another kernel has none.
+npu=(/dev/dri/by-path/platform-fdab0000.npu-*)
+depth="${LIVE_DEPTH:-1}"
+[ -e "${npu[0]}" ] || depth=0
+depth_image="${DEPTH_IMAGE:-ghcr.io/sarossilli/normallaw-dm-vio-depth:master}"
+if [ "$depth" != 0 ]; then
+  # Depth is an extra. Without it, DM-VIO runs as before.
+  "${DOCKER[@]}" pull "$depth_image" || "${DOCKER[@]}" image inspect "$depth_image" > /dev/null || {
+    echo "No depth: could not get $depth_image"
+    depth=0
+  }
+fi
+if [ "$depth" != 0 ]; then
+  # No network and no camera. The NPU's library finds out which chip this is
+  # from /proc/device-tree, which Docker hides unless systempaths is unconfined.
+  # It keeps to the slow cores, because DM-VIO has the fast ones.
+  depth_options=(--rm --init --name normallaw-depth --detach --network none
+    --user "$(id -u):$(id -g)" --cap-drop ALL
+    --security-opt no-new-privileges --security-opt systempaths=unconfined
+    --cpuset-cpus 0-3 --memory 1g -v "$DATA:/data")
+  for device in "${npu[@]}"; do
+    device="$(readlink -f "$device")"
+    depth_options+=(--device "$device" --group-add "$(stat -c %g "$device")")
+  done
+  "${DOCKER[@]}" rm --force normallaw-depth > /dev/null 2>&1 || true
+  # It ends by itself, a minute after the live view does.
+  "${DOCKER[@]}" run "${depth_options[@]}" "$depth_image" > /dev/null \
+    || echo "No depth: its container did not start"
+fi
+
 options=(--rm --init --name normallaw-live --user "$(id -u):$(id -g)"
   --group-add "$(stat -L -c %g "$camera")"
   -v "$DATA:/data" -v /sys:/sys:ro -v /dev:/dev:ro --device-cgroup-rule 'c 81:* rw'
