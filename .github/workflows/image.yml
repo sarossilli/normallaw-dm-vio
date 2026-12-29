@@ -48,9 +48,29 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Play a recorded flight
+      # ETH limits how often it can be downloaded, so keep our copy. Saved as
+      # soon as it is complete, even if a later step fails.
+      - uses: actions/cache/restore@v4
+        id: flight
+        with:
+          path: ${{ runner.temp }}/dmvio/MH_03_medium
+          key: euroc-MH_03_medium-1
+
+      - name: Download the recorded flight
+        if: steps.flight.outputs.cache-hit != 'true'
         run: |
-          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/dmvio"
+          docker run --rm --entrypoint python3 --user "$(id -u):$(id -g)" \
+            -v "$RUNNER_TEMP/dmvio:/data" "$IMAGE:sha-$COMMIT" /opt/dmvio/fetch.py
+
+      - uses: actions/cache/save@v4
+        if: steps.flight.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/dmvio/MH_03_medium
+          key: ${{ steps.flight.outputs.cache-primary-key }}
+
+      - name: Play the recorded flight
+        run: |
           DMVIO_IMAGE="$IMAGE:sha-$COMMIT" DMVIO_DATA="$RUNNER_TEMP/dmvio" bench/run.sh
           cat "$RUNNER_TEMP/dmvio/results/latest.md" >> "$GITHUB_STEP_SUMMARY"
 
