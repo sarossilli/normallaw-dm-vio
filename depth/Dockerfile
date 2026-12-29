@@ -9,11 +9,11 @@
 FROM python:3.12-slim-bookworm AS convert
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
-# The versions Ultralytics gives for rknn-toolkit2 2.3.2, which must be the same
+# The versions rknn-toolkit2 2.3.2 allows on ARM. The toolkit must be the same
 # version as librknnrt below.
 RUN pip install --no-cache-dir \
-      ultralytics==8.4.265 torch==2.4.0 torchvision==0.19.0 rknn-toolkit2==2.3.2 \
-      onnx==1.18.0 onnxslim==0.1.101 "numpy>=1.24,<2.2" "protobuf<7" "setuptools<82"
+      ultralytics==8.4.265 torch==2.2.0 torchvision==0.17.0 rknn-toolkit2==2.3.2 \
+      onnx==1.16.1 onnxslim==0.1.101 "numpy>=1.24,<2.2" "protobuf<7" "setuptools<82"
 ADD --checksum=sha256:befed1b8561d8b2eaa66274b070cdfc9c44853bda6d6d62a04759f9383af74e9 \
     https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-depth.pt /model/
 COPY convert.py /
