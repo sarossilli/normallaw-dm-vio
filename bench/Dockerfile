@@ -52,19 +52,20 @@ RUN set -e; git init -q /src/tools; cd /src/tools; \
     git checkout -q FETCH_HEAD; mkdir /ref; \
     cp -r groundtruth_files/euroc/gtFiles /ref/gt; \
     cp -r groundtruth_files/euroc/timesFiles /ref/times; \
-    cp LICENSE /ref/LICENSE.tools
+    cp LICENSE /ref/LICENSE.tools; \
+    mkdir /out; cp -a /usr/local/lib/*.so* /out/
 
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libboost-chrono1.74.0 libboost-filesystem1.74.0 \
       libboost-serialization1.74.0 libboost-thread1.74.0 libboost-timer1.74.0 \
-      libegl1 libgl1 libglew2.2 libopengl0 \
+      libdc1394-25 libegl1 libgl1 libglew2.2 libopengl0 \
       libopencv-highgui4.5d libopencv-imgcodecs4.5d \
       libtbb12 libyaml-cpp0.7 \
       ca-certificates python3-numpy \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /usr/local/lib/*.so* /usr/local/lib/
+COPY --from=build /out /usr/local/lib
 COPY --from=build /dmvio_dataset /usr/local/bin/
 COPY --from=build /ref /opt/dmvio
 COPY LICENSE configs/euroc.yaml bench/bench.py bench/fetch.py /opt/dmvio/
