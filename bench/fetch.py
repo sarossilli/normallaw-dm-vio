@@ -11,6 +11,7 @@ import io
 import shutil
 import sys
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,7 @@ crop
 
 def get_range(first, last):
     req = urllib.request.Request(URL, headers={"Range": f"bytes={first}-{last}"})
-    for attempt in range(6):
+    for attempt in range(8):
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
                 if r.status != 206:
@@ -40,9 +41,16 @@ def get_range(first, last):
                     raise OSError("short read")
                 return data, int(r.headers["Content-Range"].split("/")[1])
         except OSError as e:
-            if attempt == 5:
+            if attempt == 7:
                 sys.exit(f"download failed: {e}")
-            time.sleep(2**attempt)
+            wait = 2**attempt
+            if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                # Too many requests. The limit is per address, and GitHub's
+                # machines share theirs, so this can take minutes to clear.
+                after = e.headers.get("Retry-After", "")
+                wait = min(int(after), 300) if after.isdigit() else 60
+                print(f"the server is busy, waiting {wait} s", flush=True)
+            time.sleep(wait)
 
 
 class Remote(io.RawIOBase):
