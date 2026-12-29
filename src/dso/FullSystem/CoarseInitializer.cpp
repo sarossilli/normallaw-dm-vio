@@ -801,7 +801,7 @@ void CoarseInitializer::makeGradients(Eigen::Vector3f** data)
 		}
 	}
 }
-void CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian)
+bool CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian)
 {
 
 	makeK(HCalib);
@@ -877,6 +877,17 @@ void CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHe
 	delete[] statusMap;
 	delete[] statusMapB;
 
+	// makeNN looks for this many neighbours for each point, and fails if a level has fewer points.
+	for(int lvl=0; lvl<pyrLevelsUsed; lvl++)
+	{
+		if(numPoints[lvl] < numNeighbours)
+		{
+			firstFrame = nullptr;
+			frameID = -1;
+			return false;
+		}
+	}
+
 	makeNN();
 
 	thisToNext=SE3();
@@ -886,6 +897,7 @@ void CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHe
 	for(int i=0;i<pyrLevelsUsed;i++)
 		dGrads[i].setZero();
 
+	return true;
 }
 
 void CoarseInitializer::resetPoints(int lvl)
@@ -1016,7 +1028,7 @@ void CoarseInitializer::makeNN()
 		indexes[i]->buildIndex();
 	}
 
-	const int nn=10;
+	const int nn=numNeighbours;
 
 	// find NN & parents
 	for(int lvl=0;lvl<pyrLevelsUsed;lvl++)
