@@ -1,0 +1,82 @@
+# Build DM-VIO for the Pi's architecture, play part of a recorded flight
+# through it, and publish exactly the image that passed. normallaw runs that
+# image by digest, so nothing has to be compiled on the drone.
+#
+# How fast the runner is says nothing about the Pi; bench/run.sh measures that.
+name: image
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  # On a pull request, github.sha is a temporary merge commit.
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      # GTSAM and Pangolin are most of the build and never change, so they come
+      # from the cache unless their part of the Dockerfile was edited.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: bench/Dockerfile
+          load: true
+          tags: ${{ env.IMAGE }}:sha-${{ env.COMMIT }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.COMMIT }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Play a recorded flight
+        run: |
+          set -o pipefail
+          DMVIO_IMAGE="$IMAGE:sha-$COMMIT" DMVIO_DATA="$RUNNER_TEMP/dmvio" bench/run.sh
+          cat "$RUNNER_TEMP/dmvio/results/latest.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # Pull requests from other people's forks get no write access.
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          docker push "$IMAGE:sha-$COMMIT"
+          if [ "$GITHUB_REF" = refs/heads/master ]; then
+            docker tag "$IMAGE:sha-$COMMIT" "$IMAGE:master"
+            docker push "$IMAGE:master"
+          fi
+          ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:sha-$COMMIT")"
+          {
+            echo "### Run this build in normallaw"
+            echo
+            echo "In \`docker/visnav.compose.yaml\`:"
+            echo
+            echo '```yaml'
+            echo "image: $ref"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

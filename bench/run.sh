@@ -15,11 +15,13 @@
 # Environment:
 #   DMVIO_DATA   where recordings and results go (default ~/dmvio-data)
 #   DMVIO_JOBS   compiler jobs (default: what the memory allows)
+#   DMVIO_IMAGE  use this ready-built image and compile nothing, for example
+#                ghcr.io/sarossilli/normallaw-dm-vio:master (64-bit ARM only)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="${DMVIO_DATA:-$HOME/dmvio-data}"
-IMAGE=normallaw-dm-vio
+IMAGE="${DMVIO_IMAGE:-normallaw-dm-vio}"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
@@ -35,17 +37,23 @@ mkdir -p "$DATA"
 free_gb=$(( $(df --output=avail -k "$DATA" | tail -1) / 1048576 ))
 [ "$free_gb" -ge 10 ] || die "needs 10 GB free in $DATA, and there is $free_gb"
 
-# GTSAM's templates take close to 2 GB per compiler job. More jobs than memory
-# gets the build killed part way.
-mem_gb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1048576 + 1 ))
-jobs=$(( mem_gb / 2 ))
-[ "$jobs" -le "$(nproc)" ] || jobs=$(nproc)
-[ "$jobs" -ge 1 ] || jobs=1
-jobs="${DMVIO_JOBS:-$jobs}"
+if [ -n "${DMVIO_IMAGE:-}" ]; then
+  echo "==> Using $IMAGE"
+  # Offline, or an image only this computer has: use the copy that is here.
+  "${DOCKER[@]}" pull "$IMAGE" || "${DOCKER[@]}" image inspect "$IMAGE" > /dev/null
+else
+  # GTSAM's templates take close to 2 GB per compiler job. More jobs than memory
+  # gets the build killed part way.
+  mem_gb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1048576 + 1 ))
+  jobs=$(( mem_gb / 2 ))
+  [ "$jobs" -le "$(nproc)" ] || jobs=$(nproc)
+  [ "$jobs" -ge 1 ] || jobs=1
+  jobs="${DMVIO_JOBS:-$jobs}"
 
-echo "==> Building DM-VIO with $jobs jobs. The first time is slow."
-"${DOCKER[@]}" build --build-arg "JOBS=$jobs" -t "$IMAGE" \
-  -f "$HERE/bench/Dockerfile" "$HERE"
+  echo "==> Building DM-VIO with $jobs jobs. The first time is slow."
+  "${DOCKER[@]}" build --build-arg "JOBS=$jobs" -t "$IMAGE" \
+    -f "$HERE/bench/Dockerfile" "$HERE"
+fi
 
 run() {
   # Its own user, so that results are not owned by root. No network settings,
