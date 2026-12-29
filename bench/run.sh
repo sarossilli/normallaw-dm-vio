@@ -21,31 +21,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="${DMVIO_DATA:-$HOME/dmvio-data}"
 IMAGE=normallaw-dm-vio
 
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
-
-command -v docker > /dev/null || die "Docker is not installed"
-DOCKER=(docker)
-if ! docker info > /dev/null 2>&1; then
-  echo "Docker needs root here, so this may ask for your password."
-  DOCKER=(sudo docker)
-fi
-"${DOCKER[@]}" info > /dev/null || die "Docker is not running"
-
-mkdir -p "$DATA"
-free_gb=$(( $(df --output=avail -k "$DATA" | tail -1) / 1048576 ))
-[ "$free_gb" -ge 10 ] || die "needs 10 GB free in $DATA, and there is $free_gb"
-
-# GTSAM's templates take close to 2 GB per compiler job. More jobs than memory
-# gets the build killed part way.
-mem_gb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1048576 + 1 ))
-jobs=$(( mem_gb / 2 ))
-[ "$jobs" -le "$(nproc)" ] || jobs=$(nproc)
-[ "$jobs" -ge 1 ] || jobs=1
-jobs="${DMVIO_JOBS:-$jobs}"
-
-echo "==> Building DM-VIO with $jobs jobs. The first time is slow."
-"${DOCKER[@]}" build --build-arg "JOBS=$jobs" -t "$IMAGE" \
-  -f "$HERE/bench/Dockerfile" "$HERE"
+# shellcheck source=bench/build.sh
+. "$HERE/bench/build.sh"
+build bench "$IMAGE"
 
 run() {
   # Its own user, so that results are not owned by root. No network settings,

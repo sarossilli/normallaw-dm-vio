@@ -193,6 +193,12 @@ if (OpenCV_FOUND AND Pangolin_FOUND)
 	set(DMVIO_LINKED_LIBRARIES boost_system cxsparse ${BOOST_THREAD_LIBRARY} ${LIBZIP_LIBRARY} ${Pangolin_LIBRARIES} ${OpenCV_LIBS} gtsam ${YAML_CPP_LIBRARIES} ${STACKTRACE_LIBRARIES})
     target_link_libraries(dmvio_dataset dmvio ${DMVIO_LINKED_LIBRARIES})
 
+	# normallaw: a live USB camera, watched in a browser. See live/README.md. Uses V4L2, so Linux only.
+	if(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+		add_executable(dmvio_live src/main_dmvio_live.cpp src/live/CameraSource.cpp src/live/StreamWrapper.cpp)
+		target_link_libraries(dmvio_live dmvio ${DMVIO_LINKED_LIBRARIES})
+	endif()
+
 	if(realsense2_FOUND)
 		message("--- compiling dmvio_t265.")
 		set(dmvio_t265_SOURCE_FILES ${PROJECT_SOURCE_DIR}/src/live/RealsenseT265.cpp)
