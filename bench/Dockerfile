@@ -1,6 +1,8 @@
-# DM-VIO, built to run recorded flights and measure how fast this computer is.
+# DM-VIO, built two ways from one compile:
+#   bench  runs recorded flights and measures how fast this computer is
+#   live   runs on a USB camera and shows the result in a browser
 #
-# Build it from the top of the repository: docker build -f bench/Dockerfile .
+# bench/run.sh and live/run.sh build these, through bench/build.sh.
 #
 # Ubuntu 22.04, not 24.04: GTSAM 4.2a6 is the version DM-VIO asks for, and it
 # predates the compiler and Boost in 24.04.
@@ -42,8 +44,9 @@ COPY src /src/dmvio/src
 COPY test /src/dmvio/test
 COPY thirdparty /src/dmvio/thirdparty
 RUN cmake -S /src/dmvio -B /build/dmvio -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    && cmake --build /build/dmvio -j "$JOBS" --target dmvio_dataset \
-    && strip -o /dmvio_dataset /build/dmvio/bin/dmvio_dataset
+    && cmake --build /build/dmvio -j "$JOBS" --target dmvio_dataset dmvio_live \
+    && strip -o /dmvio_dataset /build/dmvio/bin/dmvio_dataset \
+    && strip -o /dmvio_live /build/dmvio/bin/dmvio_live
 
 # EuRoC timestamps and ground truth, from the DM-VIO authors' tools (BSD-3).
 ARG TOOLS_REF=4d26603a6d0ad21ab98c7ddf19b349dc5d9364f5
@@ -55,7 +58,7 @@ RUN set -e; git init -q /src/tools; cd /src/tools; \
     cp LICENSE /ref/LICENSE.tools; \
     mkdir /out; cp -a /usr/local/lib/*.so* /out/
 
-FROM ubuntu:22.04
+FROM ubuntu:22.04 AS bench
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libboost-chrono1.74.0 libboost-filesystem1.74.0 \
@@ -73,3 +76,11 @@ COPY LICENSE configs/euroc.yaml bench/bench.py bench/fetch.py /opt/dmvio/
 RUN ldconfig && ! ldd /usr/local/bin/dmvio_dataset | grep "not found"
 WORKDIR /data
 ENTRYPOINT ["python3"]
+
+FROM bench AS live
+RUN apt-get update && apt-get install -y --no-install-recommends python3-opencv \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /dmvio_live /usr/local/bin/
+COPY live/server.py live/calibrate.py live/index.html /opt/dmvio/live/
+RUN ! ldd /usr/local/bin/dmvio_live | grep "not found"
+ENTRYPOINT ["python3", "/opt/dmvio/live/server.py"]
