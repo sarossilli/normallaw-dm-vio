@@ -2,6 +2,11 @@
 # through it, and publish exactly the image that passed. normallaw runs that
 # image by digest, so nothing has to be compiled on the drone.
 #
+# Playing the flight takes as long as the flight, two minutes, so it is played
+# once, at the settings meant for the drone. Run the workflow by hand to play
+# all three. Merging a pull request does not repeat any of this when the files
+# are the same as the ones that passed: it only moves the tag.
+#
 # How fast the runner is says nothing about the Pi; bench/run.sh measures that.
 name: image
 
@@ -21,6 +26,8 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
   # On a pull request, github.sha is a temporary merge commit.
   COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  # Pull requests from other people's forks get no write access.
+  CAN_WRITE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
 jobs:
   arm64:
@@ -31,11 +38,44 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        if: env.CAN_WRITE == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The name of the files' exact contents. A pull request is tested as it
+      # will be after merging, so the merge normally has the same name.
+      - name: Look for an image of these exact files
+        id: tested
+        run: |
+          tree="tree-$(git rev-parse 'HEAD^{tree}')"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = push ] && docker pull --quiet "$IMAGE:$tree"; then
+            docker tag "$IMAGE:$tree" "$IMAGE:sha-$COMMIT"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Already tested as \`$tree\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - uses: docker/setup-buildx-action@v3
+        if: steps.tested.outputs.found != 'true'
+
+      # What the compiler made last time, so that only changed files compile.
+      # Kept in the registry, like the layers below: GitHub's own cache hides
+      # what one pull request saved from the next one.
+      - name: Load the compiler's cache
+        if: steps.tested.outputs.found != 'true'
+        run: |
+          docker buildx build --target load --output type=cacheonly \
+            --build-context "saved=docker-image://$IMAGE:ccache" - < bench/Dockerfile.ccache \
+            || echo "::notice::No compiler cache yet, so everything compiles"
 
       # GTSAM and Pangolin are most of the build and never change, so they come
       # from the cache unless their part of the Dockerfile was edited.
       - uses: docker/build-push-action@v6
+        if: steps.tested.outputs.found != 'true'
         with:
           context: .
           file: bench/Dockerfile
@@ -45,47 +85,55 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ env.COMMIT }}
             org.opencontainers.image.licenses=GPL-3.0-or-later
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: ${{ env.CAN_WRITE == 'true' && format('type=registry,ref={0}:buildcache,mode=max', env.IMAGE) || '' }}
+
+      - name: Save the compiler's cache
+        if: steps.tested.outputs.found != 'true' && env.CAN_WRITE == 'true'
+        run: |
+          docker buildx build --target save --build-arg "RUN=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --output "type=image,name=$IMAGE:ccache,push=true" - < bench/Dockerfile.ccache \
+            || echo "::warning::Could not save the compiler cache"
 
       # ETH limits how often it can be downloaded, so keep our copy. Saved as
       # soon as it is complete, even if a later step fails.
       - uses: actions/cache/restore@v4
         id: flight
+        if: steps.tested.outputs.found != 'true'
         with:
           path: ${{ runner.temp }}/dmvio/MH_03_medium
           key: euroc-MH_03_medium-1
 
       - name: Download the recorded flight
-        if: steps.flight.outputs.cache-hit != 'true'
+        if: steps.tested.outputs.found != 'true' && steps.flight.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/dmvio"
           docker run --rm --entrypoint python3 --user "$(id -u):$(id -g)" \
             -v "$RUNNER_TEMP/dmvio:/data" "$IMAGE:sha-$COMMIT" /opt/dmvio/fetch.py
 
       - uses: actions/cache/save@v4
-        if: steps.flight.outputs.cache-hit != 'true'
+        if: steps.tested.outputs.found != 'true' && steps.flight.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/dmvio/MH_03_medium
           key: ${{ steps.flight.outputs.cache-primary-key }}
 
       - name: Play the recorded flight
+        if: steps.tested.outputs.found != 'true'
+        env:
+          PROFILES: ${{ github.event_name == 'workflow_dispatch' && 'full,flight,small' || 'flight' }}
         run: |
-          DMVIO_IMAGE="$IMAGE:sha-$COMMIT" DMVIO_DATA="$RUNNER_TEMP/dmvio" bench/run.sh
+          DMVIO_IMAGE="$IMAGE:sha-$COMMIT" DMVIO_DATA="$RUNNER_TEMP/dmvio" \
+            bench/run.sh --profiles "$PROFILES"
           cat "$RUNNER_TEMP/dmvio/results/latest.md" >> "$GITHUB_STEP_SUMMARY"
 
-      # Pull requests from other people's forks get no write access.
-      - uses: docker/login-action@v3
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Publish
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.CAN_WRITE == 'true'
+        env:
+          TREE: ${{ steps.tested.outputs.tree }}
         run: |
+          docker tag "$IMAGE:sha-$COMMIT" "$IMAGE:$TREE"
           docker push "$IMAGE:sha-$COMMIT"
+          docker push "$IMAGE:$TREE"
           if [ "$GITHUB_REF" = refs/heads/master ]; then
             docker tag "$IMAGE:sha-$COMMIT" "$IMAGE:master"
             docker push "$IMAGE:master"
