@@ -79,12 +79,14 @@ public:
 
 class CoarseInitializer {
 public:
+	static constexpr int numNeighbours = 10; // The size of Pnt::neighbours.
 	EIGEN_MAKE_ALIGNED_OPERATOR_NEW;
     CoarseInitializer(int ww, int hh);
 	~CoarseInitializer();
 
 
-	void setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian);
+	// False if the picture has too little detail to start from. It is not kept then, and the next one can be tried.
+	bool setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian);
 	bool trackFrame(FrameHessian* newFrameHessian, std::vector<IOWrap::Output3DWrapper*> &wraps);
 
 	int frameID;

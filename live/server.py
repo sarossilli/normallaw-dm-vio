@@ -197,11 +197,16 @@ class Runner(threading.Thread):
     def why(self):
         """What to tell the page once DM-VIO has ended by itself."""
         code = self.child.returncode
-        if code == 0:
+        if code in (0, -signal.SIGTERM):  # SIGTERM is this program stopping it.
             return None
         lines = (self.results / "log.txt").read_text(errors="replace").splitlines()
         errors = [x[7:] for x in lines if x.startswith("ERROR: ")]
-        return errors[-1].capitalize() if errors else f"DM-VIO stopped (code {code}). See live/log.txt"
+        if errors:
+            return errors[-1].capitalize()
+        # The next start overwrites log.txt, so keep the end of this one.
+        with open(self.results / "crashes.txt", "a") as crashes:
+            print(time.strftime("== %Y-%m-%d %H:%M:%S"), f"code {code}", *lines[-40:], sep="\n", file=crashes)
+        return f"DM-VIO stopped (code {code}). See live/crashes.txt"
 
     def track(self):
         a = self.args

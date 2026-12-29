@@ -917,10 +917,18 @@ void FullSystem::addActiveFrame(ImageAndExposure* image, int id, dmvio::IMUData*
 		{
             // Only in this case no IMU-data is accumulated for the BA as this is the first frame.
 		    dmvio::TimeMeasurement initMeasure("InitializerFirstFrame");
-			coarseInitializer->setFirst(&Hcalib, fh);
+			const bool usable = coarseInitializer->setFirst(&Hcalib, fh);
             if(setting_useIMU)
             {
                 gravityInit.addMeasure(*imuData, Sophus::SE3d());
+            }
+            if(!usable)
+            {
+                // As if it never came: the first keyframe has to be frame 0.
+                allFrameHistory.pop_back();
+                delete fh;
+                delete shell;
+                return;
             }
             for(IOWrap::Output3DWrapper* ow : outputWrapper)
                 ow->publishSystemStatus(dmvio::VISUAL_INIT);

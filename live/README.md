@@ -50,7 +50,8 @@ served on the Tailscale address. Without, anyone on the same network can open it
 ## Files
 
 In `~/dmvio-data`: `camera/lens.json` is the calibration, worth copying before
-the card is reflashed, and `live/log.txt` is DM-VIO's own output. The messages
+the card is reflashed, and `live/log.txt` is DM-VIO's own output
+(`live/crashes.txt` keeps the end of it for each crash). The messages
 between DM-VIO and the page are described in `src/live/StreamWrapper.h`.
 
 ## Trying it without a camera

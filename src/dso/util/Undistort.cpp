@@ -591,6 +591,8 @@ void Undistort::makeOptimalK_crop()
 	K.setIdentity();
 
 	// 1. stretch the center lines as far as possible, to get initial coarse quess.
+	// Go outwards from the centre and stop at the edge of the picture. Far outside it, the distortion model of a normal
+	// lens can fold back into the picture, and that must not count.
 	float* tgX = new float[100000];
 	float* tgY = new float[100000];
 	float minX = 0;
@@ -601,25 +603,13 @@ void Undistort::makeOptimalK_crop()
 	for(int x=0; x<100000;x++)
 	{tgX[x] = (x-50000.0f) / 10000.0f; tgY[x] = 0;}
 	distortCoordinates(tgX, tgY,tgX, tgY,100000);
-	for(int x=0; x<100000;x++)
-	{
-		if(tgX[x] > 0 && tgX[x] < wOrg-1)
-		{
-			if(minX==0) minX = (x-50000.0f) / 10000.0f;
-			maxX = (x-50000.0f) / 10000.0f;
-		}
-	}
+	for(int x=50000; x<100000 && tgX[x] > 0 && tgX[x] < wOrg-1; x++) maxX = (x-50000.0f) / 10000.0f;
+	for(int x=50000; x>=0 && tgX[x] > 0 && tgX[x] < wOrg-1; x--) minX = (x-50000.0f) / 10000.0f;
 	for(int y=0; y<100000;y++)
 	{tgY[y] = (y-50000.0f) / 10000.0f; tgX[y] = 0;}
 	distortCoordinates(tgX, tgY,tgX, tgY,100000);
-	for(int y=0; y<100000;y++)
-	{
-		if(tgY[y] > 0 && tgY[y] < hOrg-1)
-		{
-			if(minY==0) minY = (y-50000.0f) / 10000.0f;
-			maxY = (y-50000.0f) / 10000.0f;
-		}
-	}
+	for(int y=50000; y<100000 && tgY[y] > 0 && tgY[y] < hOrg-1; y++) maxY = (y-50000.0f) / 10000.0f;
+	for(int y=50000; y>=0 && tgY[y] > 0 && tgY[y] < hOrg-1; y--) minY = (y-50000.0f) / 10000.0f;
 	delete[] tgX;
 	delete[] tgY;
 
