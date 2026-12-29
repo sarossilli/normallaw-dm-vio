@@ -99,7 +99,7 @@ Used to read datasets with images as .zip.
 See [src/dso/README.md](src/dso/README.md) for instructions.
 
 ##### sse2neon (required for ARM builds).
-After cloning, run `git submodule update --init` to include this. 
+Included in `thirdparty/sse2neon`.
 
 #### 2.3 Build
 

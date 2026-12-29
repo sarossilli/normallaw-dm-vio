@@ -1,0 +1,5 @@
+.git
+doc
+test/googletest
+**/__pycache__
+build*

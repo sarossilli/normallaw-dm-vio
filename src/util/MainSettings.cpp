@@ -192,6 +192,11 @@ void MainSettings::registerArgs(SettingsUtil& set)
     // We don't register preset and mode as they will be handled in parseArgument.
 
     // Register global settings.
+    // normallaw: the presets set these, but nothing could change them one by one.
+    set.registerArg("setting_desiredImmatureDensity", setting_desiredImmatureDensity);
+    set.registerArg("setting_desiredPointDensity", setting_desiredPointDensity);
+    set.registerArg("setting_minFrames", setting_minFrames);
+    set.registerArg("setting_maxFrames", setting_maxFrames);
     set.registerArg("setting_minOptIterations", setting_minOptIterations);
     set.registerArg("setting_maxOptIterations", setting_maxOptIterations);
     set.registerArg("setting_minIdepth", setting_minIdepth);
@@ -236,7 +241,7 @@ void dmvio::MainSettings::settingsDefault(int preset)
                "- 800 active points\n"
                "- 4-6 active frames\n"
                "- 1-4 LM iteration each KF\n"
-               "- 424 x 320 image resolution\n", preset == 0 ? "no " : "5x");
+               "- 416 x 320 image resolution\n", preset == 0 ? "no " : "5x");
 
         playbackSpeed = (preset == 2 ? 0 : 5);
         preload = preset == 3;
@@ -247,7 +252,7 @@ void dmvio::MainSettings::settingsDefault(int preset)
         setting_maxOptIterations = 4;
         setting_minOptIterations = 1;
 
-        benchmarkSetting_width = 424;
+        benchmarkSetting_width = 416; // was 424, which stops at start: both sizes must divide by 16
         benchmarkSetting_height = 320;
 
         setting_logStuff = false;
