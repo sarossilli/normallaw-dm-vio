@@ -22,6 +22,14 @@
 
 #include "TimeMeasurement.h"
 #include <iostream>
+#include <mutex>
+#include <utility>
+#include <vector>
+
+// normallaw: keep every sample of the two timings that decide real time, so
+// that percentiles can be computed. saveResults only has mean and maximum.
+static std::mutex rawMutex;
+static std::vector<std::pair<const char*, double>> rawSamples;
 
 using namespace dmvio;
 using namespace std::chrono;
@@ -52,6 +60,12 @@ double dmvio::TimeMeasurement::end()
     double duration = duration_cast<std::chrono::duration<double>>(end - begin).count();
 
     logs[name].addMeasurement(duration);
+    const bool isTrack = name == "addActiveFrame";
+    if(isTrack || name == "makeKeyframe")
+    {
+        std::lock_guard<std::mutex> lock(rawMutex);
+        rawSamples.emplace_back(isTrack ? "track" : "keyframe", duration);
+    }
 
     ended = true;
 
@@ -68,6 +82,13 @@ void dmvio::TimeMeasurement::saveResults(std::string filename)
         saveFile << pair.first << ' ' << pair.second << '\n';
     }
     saveFile.close();
+
+    std::ofstream rawFile(filename + ".raw");
+    std::lock_guard<std::mutex> lock(rawMutex);
+    for(const auto& sample : rawSamples)
+    {
+        rawFile << sample.first << ' ' << sample.second << '\n';
+    }
 }
 
 void dmvio::TimeMeasurement::cancel()

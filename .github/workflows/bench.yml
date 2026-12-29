@@ -1,0 +1,27 @@
+# Build the DM-VIO speed test on the Pi's architecture and play part of a
+# recorded flight through it. This shows that it builds and tracks on arm64.
+# How fast the runner is says nothing about the Pi; run.sh measures that.
+name: bench
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, and play a recorded flight
+        run: |
+          set -o pipefail
+          DMVIO_DATA="$RUNNER_TEMP/dmvio" bench/run.sh | tee /tmp/run.txt
+          cat "$RUNNER_TEMP/dmvio/results/latest.md" >> "$GITHUB_STEP_SUMMARY"

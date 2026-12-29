@@ -192,6 +192,11 @@ void MainSettings::registerArgs(SettingsUtil& set)
     // We don't register preset and mode as they will be handled in parseArgument.
 
     // Register global settings.
+    // normallaw: the presets set these, but nothing could change them one by one.
+    set.registerArg("setting_desiredImmatureDensity", setting_desiredImmatureDensity);
+    set.registerArg("setting_desiredPointDensity", setting_desiredPointDensity);
+    set.registerArg("setting_minFrames", setting_minFrames);
+    set.registerArg("setting_maxFrames", setting_maxFrames);
     set.registerArg("setting_minOptIterations", setting_minOptIterations);
     set.registerArg("setting_maxOptIterations", setting_maxOptIterations);
     set.registerArg("setting_minIdepth", setting_minIdepth);
