@@ -1,0 +1,14 @@
+# Carries the compiler cache from bench/Dockerfile between runs of the image
+# workflow, as an image, because GitHub's machines start empty.
+FROM ubuntu:22.04 AS load
+COPY --from=saved / /in
+RUN --mount=type=cache,id=dmvio-ccache,target=/ccache cp -a /in/. /ccache/
+
+FROM ubuntu:22.04 AS copy
+# A different value each time, or Docker would reuse the last copy.
+ARG RUN
+# Fails if it is empty, which must not replace a good one.
+RUN --mount=type=cache,id=dmvio-ccache,target=/ccache \
+    echo "$RUN" && test -n "$(ls -A /ccache)" && cp -a /ccache /out
+FROM scratch AS save
+COPY --from=copy /out /

@@ -31,22 +31,34 @@ RUN cmake -S /src/gtsam -B /build/gtsam -DCMAKE_BUILD_TYPE=Release \
       -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF \
       -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF \
       -DGTSAM_BUILD_UNSTABLE=OFF -DGTSAM_BUILD_TIMING_ALWAYS=OFF \
-    && cmake --build /build/gtsam -j "$JOBS" --target install
+    && cmake --build /build/gtsam -j "$JOBS" --target install \
+    && rm -rf /build/gtsam
 
 # Only because dmvio_dataset does not build without it. Nothing opens a window.
 RUN cmake -S /src/pangolin -B /build/pangolin -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_EXAMPLES=OFF -DBUILD_TOOLS=OFF -DBUILD_PANGOLIN_PYTHON=OFF \
-    && cmake --build /build/pangolin -j "$JOBS" --target install
+    && cmake --build /build/pangolin -j "$JOBS" --target install \
+    && rm -rf /build/pangolin
+
+# Remembers what it compiled, so a change to DM-VIO compiles only the files it
+# touches. The memory is a cache mount: it stays on the computer that builds,
+# and Dockerfile.ccache carries it from run to run on GitHub.
+RUN apt-get update && apt-get install -y --no-install-recommends ccache \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY CMakeLists.txt /src/dmvio/
 COPY cmake /src/dmvio/cmake
 COPY src /src/dmvio/src
 COPY test /src/dmvio/test
 COPY thirdparty /src/dmvio/thirdparty
-RUN cmake -S /src/dmvio -B /build/dmvio -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+RUN --mount=type=cache,id=dmvio-ccache,target=/root/.cache/ccache \
+    export CCACHE_MAXSIZE=500M \
+    && cmake -S /src/dmvio -B /build/dmvio -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     && cmake --build /build/dmvio -j "$JOBS" --target dmvio_dataset dmvio_live \
     && strip -o /dmvio_dataset /build/dmvio/bin/dmvio_dataset \
-    && strip -o /dmvio_live /build/dmvio/bin/dmvio_live
+    && strip -o /dmvio_live /build/dmvio/bin/dmvio_live \
+    && rm -rf /build/dmvio && ccache --show-stats
 
 # EuRoC timestamps and ground truth, from the DM-VIO authors' tools (BSD-3).
 ARG TOOLS_REF=4d26603a6d0ad21ab98c7ddf19b349dc5d9364f5

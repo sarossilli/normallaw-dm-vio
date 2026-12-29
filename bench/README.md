@@ -40,7 +40,7 @@ from the command line, and `thirdparty/sse2neon` is the maintained version.
 ## The published image
 
 `.github/workflows/image.yml` builds this Dockerfile on a 64-bit ARM machine,
-plays part of a flight through it, and only then publishes it as
+plays the flight through it at the `flight` settings, and only then publishes it as
 `ghcr.io/sarossilli/normallaw-dm-vio`. `master` is the newest one and
 `sha-<commit>` is an exact one. Pull requests publish under their own `sha-`
 tag, so that a change can be tried on the Pi before it is merged.
