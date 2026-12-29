@@ -1,0 +1,77 @@
+# Convert the depth model for the Pi's NPU, test the code around it, and publish
+# the image that live/run.sh downloads. GitHub has no such NPU, so the model
+# itself is only checked on the CPU here: the same network, before conversion.
+name: depth
+
+on:
+  push:
+    branches: [master]
+    paths: ["depth/**", ".github/workflows/depth.yml"]
+  pull_request:
+    paths: ["depth/**", ".github/workflows/depth.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: depth-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}-depth
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  # Pull requests from other people's forks get no write access.
+  CAN_WRITE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.CAN_WRITE == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: depth
+          target: npu
+          load: true
+          tags: ${{ env.IMAGE }}:sha-${{ env.COMMIT }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.COMMIT }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later AND AGPL-3.0-only
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: ${{ env.CAN_WRITE == 'true' && format('type=registry,ref={0}:buildcache,mode=max', env.IMAGE) || '' }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: depth
+          target: cpu
+          load: true
+          tags: depth-cpu
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+
+      - name: Test
+        run: |
+          docker run --rm --entrypoint python3 --workdir /opt/depth \
+            "$IMAGE:sha-$COMMIT" -m unittest -v test_obstacles
+          docker run --rm --entrypoint python3 --workdir /opt/depth \
+            depth-cpu -m unittest -v test_depth
+
+      - name: Publish
+        if: env.CAN_WRITE == 'true'
+        run: |
+          docker push "$IMAGE:sha-$COMMIT"
+          if [ "$GITHUB_REF" = refs/heads/master ]; then
+            docker tag "$IMAGE:sha-$COMMIT" "$IMAGE:master"
+            docker push "$IMAGE:master"
+          fi
+          docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:sha-$COMMIT" >> "$GITHUB_STEP_SUMMARY"

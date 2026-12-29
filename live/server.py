@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -46,17 +47,20 @@ class Hub:
         self.clear()
 
     def clear(self):
-        self.keyframes, self.path = {}, []
+        self.keyframes, self.path, self.obstacles = {}, [], None
 
     def open(self):
         page = Page()
         with self.lock:
+            page.maps = 1
             page.put(message(b"R"))
             page.put(message(b"S", json.dumps(self.state).encode()))
             for m in self.keyframes.values():
                 page.put(m)
             if self.path:
                 page.put(message(b"T", b"".join(self.path)))
+            if self.obstacles:
+                page.put(self.obstacles)
             self.pages.add(page)
         return page
 
@@ -79,7 +83,23 @@ class Hub:
                     del self.path[:-KEEP_PATH]
             m = message(kind, payload)
             for page in list(self.pages):
+                page.maps += kind == b"R"
                 page.put(m, picture)
+
+    def from_depth(self, page, kind, payload):
+        """What depth/depth.py found, for the open pages."""
+        if kind == b"S":
+            return self.update(depth=json.loads(payload))
+        with self.lock:
+            m = message(kind, payload)
+            if kind == b"O":
+                # DM-VIO may have started a new map while this was worked out.
+                if struct.unpack_from("<I", payload)[0] != page.maps:
+                    return
+                self.obstacles = m
+            for other in self.pages:
+                if other is not page and (kind == b"O" or other.waiting < 200_000):
+                    other.put(m)
 
     def update(self, **values):
         with self.lock:
@@ -94,6 +114,7 @@ class Page:
 
     def __init__(self):
         self.queue, self.waiting, self.dead = queue.SimpleQueue(), 0, False
+        self.maps = 0  # how often it was told to start a new one
         self.lock = threading.Lock()
 
     def put(self, m, picture=False):
@@ -306,6 +327,49 @@ def fast_cores():
     return [c for c, v in caps.items() if v == max(caps.values())]
 
 
+class DepthSocket(threading.Thread):
+    """Where depth/depth.py connects, if it runs. It is sent what a page is sent.
+    A file in the data folder, so that nothing on the network can reach it."""
+
+    def __init__(self, hub, path):
+        super().__init__(daemon=True)
+        self.hub = hub
+        path.unlink(missing_ok=True)
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(str(path))
+        self.server.listen(1)
+
+    def run(self):
+        while True:
+            connection, _ = self.server.accept()
+            page = self.hub.open()
+            threading.Thread(target=self.write, args=(connection, page), daemon=True).start()
+            try:
+                with connection, connection.makefile("rb") as stream:
+                    while len(head := stream.read(5)) == 5:
+                        self.hub.from_depth(page, head[:1], stream.read(struct.unpack("<I", head[1:])[0]))
+            except (OSError, ValueError, struct.error) as e:
+                print(f"depth: {e}", flush=True)
+            page.dead = True
+            self.hub.close(page)
+            self.hub.update(depth=None)
+
+    @staticmethod
+    def write(connection, page):
+        try:
+            while not page.dead:
+                try:
+                    connection.sendall(page.get())
+                except queue.Empty:
+                    pass
+        except OSError:
+            pass
+        try:
+            connection.shutdown(socket.SHUT_RDWR)  # Ends the reading side too.
+        except OSError:
+            pass
+
+
 def handler(hub, runner):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -380,6 +444,7 @@ def main():
     server.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     runner.start()
+    DepthSocket(hub, runner.results / "depth.sock").start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

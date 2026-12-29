@@ -13,9 +13,9 @@ name: image
 on:
   push:
     branches: [master]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "depth/**", ".github/workflows/depth.yml"]
   pull_request:
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "depth/**", ".github/workflows/depth.yml"]
   workflow_dispatch:
 
 concurrency:
