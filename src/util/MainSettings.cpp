@@ -241,7 +241,7 @@ void dmvio::MainSettings::settingsDefault(int preset)
                "- 800 active points\n"
                "- 4-6 active frames\n"
                "- 1-4 LM iteration each KF\n"
-               "- 424 x 320 image resolution\n", preset == 0 ? "no " : "5x");
+               "- 416 x 320 image resolution\n", preset == 0 ? "no " : "5x");
 
         playbackSpeed = (preset == 2 ? 0 : 5);
         preload = preset == 3;
@@ -252,7 +252,7 @@ void dmvio::MainSettings::settingsDefault(int preset)
         setting_maxOptIterations = 4;
         setting_minOptIterations = 1;
 
-        benchmarkSetting_width = 424;
+        benchmarkSetting_width = 416; // was 424, which stops at start: both sizes must divide by 16
         benchmarkSetting_height = 320;
 
         setting_logStuff = false;

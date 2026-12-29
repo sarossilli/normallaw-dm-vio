@@ -16,7 +16,7 @@ it cannot talk to the flight controller. Results go to `~/dmvio-data/results`.
 |---|---|---|---|
 | `full` | 640x480 | 2000 | 5 to 7 |
 | `flight` | 640x480 | 800 | 4 to 6 |
-| `small` | 424x320 | 800 | 4 to 6 |
+| `small` | 416x320 | 800 | 4 to 6 |
 
 **A run passes** when DM-VIO never loses tracking or skips a frame, 95% of
 frames are tracked in under half the frame interval (25 ms at 20 fps), and the

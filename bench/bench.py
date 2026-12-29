@@ -43,7 +43,7 @@ FLIGHT = [
 PROFILES = {
     "full": ("640x480, 2000 points", ["preset=1"]),
     "flight": ("640x480, 800 points", FLIGHT),
-    "small": ("424x320, 800 points", ["preset=3"]),
+    "small": ("416x320, 800 points", ["preset=3"]),
 }
 
 
