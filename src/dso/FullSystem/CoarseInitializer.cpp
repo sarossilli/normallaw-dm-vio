@@ -32,6 +32,7 @@
  */
 
 #include "FullSystem/CoarseInitializer.h"
+#include "FullSystem/DepthGuess.h"
 #include "FullSystem/FullSystem.h"
 #include "FullSystem/HessianBlocks.h"
 #include "FullSystem/Residuals.h"
@@ -106,8 +107,8 @@ bool CoarseInitializer::trackFrame(FrameHessian *newFrameHessian, std::vector<IO
 			Pnt* ptsl = points[lvl];
 			for(int i=0;i<npts;i++)
 			{
-				ptsl[i].iR = 1;
-				ptsl[i].idepth_new = 1;
+				ptsl[i].iR = ptsl[i].prior;
+				ptsl[i].idepth_new = ptsl[i].prior;
 				ptsl[i].lastHessian = 0;
 			}
 		}
@@ -277,7 +278,7 @@ bool CoarseInitializer::trackFrame(FrameHessian *newFrameHessian, std::vector<IO
 
 
 
-	return snapped && frameID > snappedAt+5;
+	return guessed ? frameID >= 2 : snapped && frameID > snappedAt+5;
 }
 
 void CoarseInitializer::debugPlot(int lvl, std::vector<IOWrap::Output3DWrapper*> &wraps)
@@ -532,12 +533,14 @@ Vec3f CoarseInitializer::calcResAndGS(
 		}
 		else
 		{
-			point->energy_new[1] = (point->idepth_new-1)*(point->idepth_new-1);
+			point->energy_new[1] = (point->idepth_new-point->prior)*(point->idepth_new-point->prior);
 			accE[0].updateSingle((float)(point->energy_new[1]));
 		}
 	}
 	EAlpha.finish();
-	float alphaEnergy = alphaW*(EAlpha.A + refToNew.translation().squaredNorm() * npts);
+	// The pull towards no movement is there because depth is unknown at first. With a guess it would only be wrong.
+	const float alphaT = guessed ? 0 : 1;
+	float alphaEnergy = alphaW*(EAlpha.A + alphaT * refToNew.translation().squaredNorm() * npts);
 
 	//printf("AE = %f * %f + %f\n", alphaW, EAlpha.A, refToNew.translation().squaredNorm() * npts);
 
@@ -564,7 +567,7 @@ Vec3f CoarseInitializer::calcResAndGS(
 
 		point->lastHessian_new = JbBuffer_new[i][9];
 
-		JbBuffer_new[i][8] += alphaOpt*(point->idepth_new - 1);
+		JbBuffer_new[i][8] += alphaOpt*(point->idepth_new - point->prior);
 		JbBuffer_new[i][9] += alphaOpt;
 
 		if(alphaOpt==0)
@@ -595,14 +598,14 @@ Vec3f CoarseInitializer::calcResAndGS(
 
 
 
-	H_out(0,0) += alphaOpt*npts;
-	H_out(1,1) += alphaOpt*npts;
-	H_out(2,2) += alphaOpt*npts;
+	H_out(0,0) += alphaT*alphaOpt*npts;
+	H_out(1,1) += alphaT*alphaOpt*npts;
+	H_out(2,2) += alphaT*alphaOpt*npts;
 
 	Vec3f tlog = refToNew.log().head<3>().cast<float>();
-	b_out[0] += tlog[0]*alphaOpt*npts;
-	b_out[1] += tlog[1]*alphaOpt*npts;
-	b_out[2] += tlog[2]*alphaOpt*npts;
+	b_out[0] += alphaT*tlog[0]*alphaOpt*npts;
+	b_out[1] += alphaT*tlog[1]*alphaOpt*npts;
+	b_out[2] += alphaT*tlog[2]*alphaOpt*npts;
 
 
 	// Add zero prior to translation.
@@ -690,14 +693,14 @@ void CoarseInitializer::optReg(int lvl)
 			if(point->neighbours[j] == -1) continue;
 			Pnt* other = ptsl+point->neighbours[j];
 			if(!other->isGood) continue;
-			idnn[nnn] = other->iR;
+			idnn[nnn] = other->iR / other->prior;
 			nnn++;
 		}
 
 		if(nnn > 2)
 		{
 			std::nth_element(idnn,idnn+nnn/2,idnn+nnn);
-			point->iR = (1-regWeight)*point->idepth + regWeight*idnn[nnn/2];
+			point->iR = (1-regWeight)*point->idepth + regWeight*idnn[nnn/2]*point->prior;
 		}
 	}
 
@@ -729,7 +732,7 @@ void CoarseInitializer::propagateUp(int srcLvl)
 		if(!point->isGood) continue;
 
 		Pnt* parent = ptst + point->parent;
-		parent->iR += point->iR * point->lastHessian;
+		parent->iR += point->iR / point->prior * point->lastHessian;
 		parent->iRSumNum += point->lastHessian;
 	}
 
@@ -738,7 +741,7 @@ void CoarseInitializer::propagateUp(int srcLvl)
 		Pnt* parent = ptst+i;
 		if(parent->iRSumNum > 0)
 		{
-			parent->idepth = parent->iR = (parent->iR / parent->iRSumNum);
+			parent->idepth = parent->iR = (parent->iR / parent->iRSumNum) * parent->prior;
 			parent->isGood = true;
 		}
 	}
@@ -761,15 +764,16 @@ void CoarseInitializer::propagateDown(int srcLvl)
 		Pnt* parent = ptss+point->parent;
 
 		if(!parent->isGood || parent->lastHessian < 0.1) continue;
+		const float parentiR = parent->iR / parent->prior * point->prior;
 		if(!point->isGood)
 		{
-			point->iR = point->idepth = point->idepth_new = parent->iR;
+			point->iR = point->idepth = point->idepth_new = parentiR;
 			point->isGood=true;
 			point->lastHessian=0;
 		}
 		else
 		{
-			float newiR = (point->iR*point->lastHessian*2 + parent->iR*parent->lastHessian) / (point->lastHessian*2+parent->lastHessian);
+			float newiR = (point->iR*point->lastHessian*2 + parentiR*parent->lastHessian) / (point->lastHessian*2+parent->lastHessian);
 			point->iR = point->idepth = point->idepth_new = newiR;
 		}
 	}
@@ -801,7 +805,7 @@ void CoarseInitializer::makeGradients(Eigen::Vector3f** data)
 		}
 	}
 }
-bool CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian)
+bool CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian, const DepthGuess* guess)
 {
 
 	makeK(HCalib);
@@ -842,6 +846,7 @@ bool CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHe
 				pl[nl].v = y+0.1;
 				pl[nl].idepth = 1;
 				pl[nl].iR = 1;
+				pl[nl].prior = 1;
 				pl[nl].isGood=true;
 				pl[nl].energy.setZero();
 				pl[nl].lastHessian=0;
@@ -888,10 +893,28 @@ bool CoarseInitializer::setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHe
 		}
 	}
 
+	if(guess)
+	{
+		// The rest of the initializer expects inverse depths around 1.
+		double sum = 0;
+		for(int i=0; i<numPoints[0]; i++)
+			sum += std::exp(-guess->at(points[0][i].u, points[0][i].v, w[0], h[0]));
+		const float mean = sum / numPoints[0];
+		for(int lvl=0; lvl<pyrLevelsUsed; lvl++)
+			for(int i=0; i<numPoints[lvl]; i++)
+			{
+				Pnt& p = points[lvl][i];
+				p.prior = std::exp(-guess->at(p.u, p.v, w[lvl], h[lvl])) / mean;
+				p.prior = std::min(std::max(p.prior, 0.05f), 10.0f);
+				p.iR = p.idepth = p.prior;
+			}
+	}
+
 	makeNN();
 
 	thisToNext=SE3();
 	snapped = false;
+	guessed = guess != nullptr;
 	frameID = snappedAt = 0;
 
 	for(int i=0;i<pyrLevelsUsed;i++)
@@ -916,14 +939,14 @@ void CoarseInitializer::resetPoints(int lvl)
 			for(int n = 0;n<10;n++)
 			{
 				if(pts[i].neighbours[n] == -1 || !pts[pts[i].neighbours[n]].isGood) continue;
-				snd += pts[pts[i].neighbours[n]].iR;
+				snd += pts[pts[i].neighbours[n]].iR / pts[pts[i].neighbours[n]].prior;
 				sn += 1;
 			}
 
 			if(sn > 0)
 			{
 				pts[i].isGood=true;
-				pts[i].iR = pts[i].idepth = pts[i].idepth_new = snd/sn;
+				pts[i].iR = pts[i].idepth = pts[i].idepth_new = snd/sn*pts[i].prior;
 			}
 		}
 	}

@@ -85,7 +85,10 @@ PointHessian* FullSystem::optimizeImmaturePoint(
 		residuals[i].state_energy = residuals[i].state_NewEnergy;
 	}
 
-	if(!std::isfinite(lastEnergy) || lastHdd < setting_minIdepthH_act)
+	// While the camera only turns, nothing says how far away a point is. Without a guess it has to wait. With one it can
+	// be used, held near the guess, so that tracking does not run out of points.
+	const bool onlyGuessed = point->guessed && lastHdd < setting_minIdepthH_act;
+	if(!std::isfinite(lastEnergy) || (lastHdd < setting_minIdepthH_act && !onlyGuessed))
 	{
 		if(print)
 			printf("OptPoint: Not well-constrained (%d res, H=%.1f). E=%f. SKIP!\n",
@@ -97,7 +100,7 @@ PointHessian* FullSystem::optimizeImmaturePoint(
 			nres, lastHdd,lastEnergy,currentIdepth);
 
 	float lambda = 0.1;
-	for(int iteration=0;iteration<setting_GNItsOnPointActivation;iteration++)
+	for(int iteration=0;iteration<setting_GNItsOnPointActivation && !onlyGuessed;iteration++)
 	{
 		float H = lastHdd;
 		H *= 1+lambda;
@@ -175,6 +178,7 @@ PointHessian* FullSystem::optimizeImmaturePoint(
 	p->lastResiduals[1].second = ResState::OOB;
 	p->setIdepthZero(currentIdepth);
 	p->setIdepth(currentIdepth);
+	p->hasDepthPrior = onlyGuessed;
 	p->setPointStatus(PointHessian::ACTIVE);
 
 	for(int i=0;i<nres;i++)

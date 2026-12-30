@@ -66,6 +66,10 @@ class WholeProgram(unittest.TestCase):
                 self.assertEqual(placed, 1)
                 self.assertTrue(0 < near < 100)
                 self.assertIsNotNone(cv2.imdecode(np.frombuffer(last, np.uint8, offset=8), 1))
+                # What DM-VIO itself gets: which map, which frame, the size, then what the model said.
+                raw = [p for kind, p in got if kind == b"G"][-1]
+                self.assertEqual(struct.unpack_from("<IIHH", raw), (1, 1, guess.shape[1], guess.shape[0]))
+                np.testing.assert_allclose(np.exp(np.frombuffer(raw, "<f2", offset=12)) / 3, guess.ravel(), rtol=0.1)
                 marks = [p for kind, p in got if kind == b"O"]
                 self.assertTrue(marks)
                 which, length = struct.unpack_from("<II", marks[-1])

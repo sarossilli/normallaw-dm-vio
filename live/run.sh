@@ -89,11 +89,13 @@ fi
 if [ "$depth" != 0 ]; then
   # No network and no camera. The NPU's library finds out which chip this is
   # from /proc/device-tree, which Docker hides unless systempaths is unconfined.
-  # It keeps to the slow cores, because DM-VIO has the fast ones.
+  # It keeps to the slow cores, because DM-VIO has the fast ones. Not core 0:
+  # it serves the serial ports, and the flight controller's loses data when
+  # that core is busy.
   depth_options=(--rm --init --name normallaw-depth --detach --network none
     --user "$(id -u):$(id -g)" --cap-drop ALL
     --security-opt no-new-privileges --security-opt systempaths=unconfined
-    --cpuset-cpus 0-3 --memory 1g -v "$DATA:/data")
+    --cpuset-cpus 1-3 --memory 1g -v "$DATA:/data")
   for device in "${npu[@]}"; do
     device="$(readlink -f "$device")"
     depth_options+=(--device "$device" --group-add "$(stat -c %g "$device")")
@@ -108,5 +110,7 @@ options=(--rm --init --name normallaw-live --user "$(id -u):$(id -g)"
   --group-add "$(stat -L -c %g "$camera")"
   -v "$DATA:/data" -v /sys:/sys:ro -v /dev:/dev:ro --device-cgroup-rule 'c 81:* rw'
   -p "$address:$PORT:8090")
+# For the same reason as above.
+[ ! -e "${npu[0]}" ] || options+=(--cpuset-cpus 1-7)
 [ -t 0 ] && options+=(-it)
 exec "${DOCKER[@]}" run "${options[@]}" "$IMAGE" --camera "$camera" "$@"
