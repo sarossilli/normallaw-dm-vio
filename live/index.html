@@ -238,6 +238,7 @@ function showStatus() {
   $("depth").hidden = $("marks").hidden = !deep;
   if (imu && !calibrating) $("numbers").textContent += ` · IMU ${imu.rate || 0} per second`;
   if (metres && current) $("numbers").textContent += ` · ${(fromStart() * metres).toFixed(2)} m from start`;
+  $("numbers").textContent = $("numbers").textContent.replace(/^ · /, "");
   $("units").textContent = metres ? "Size and distance from start are measured, with the IMU." + (deep ? " Distances to obstacles are guessed." : "")
     : deep ? "Distances are guessed from the picture. Do not rely on them."
     : "No real units: a camera alone cannot tell size.";
