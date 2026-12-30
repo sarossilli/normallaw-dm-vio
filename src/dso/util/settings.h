@@ -114,6 +114,7 @@ extern int setting_GNItsOnPointActivation;
 
 
 extern float setting_minTraceQuality;
+extern float setting_depthGuessRange;
 extern int setting_minTraceTestRadius;
 extern float setting_reTrackThreshold;
 

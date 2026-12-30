@@ -36,12 +36,17 @@ the whole picture and marks what is nearer than about 4 metres as cubes in the
 map. It is a guess, for looking at only. [depth/README.md](../depth/README.md)
 says how it works and how far to trust it. `LIVE_DEPTH=0 live/run.sh` leaves it out.
 
+With `live/run.sh --use-depth`, DM-VIO uses that depth too. It then starts within
+half a second, also when the camera only turns, instead of needing sideways
+movement first. [How, and what was measured](../depth/README.md#depth-for-dm-vio-itself).
+
 ## Settings
 
 `live/run.sh --help` has them all. The usual ones:
 
 | | |
 |---|---|
+| `--use-depth` | DM-VIO uses the guessed depth, for starting and for new points |
 | `--full` | 2000 points instead of 800. A denser map for more work. |
 | `--fps 30` | Frames given to DM-VIO, from the camera's 100 |
 | `--exposure-ms 4` | Fixed exposure. By default it is chosen at the start, at most 8.3 ms, and then locked. |

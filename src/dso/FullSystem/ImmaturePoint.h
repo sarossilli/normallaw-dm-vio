@@ -78,6 +78,7 @@ public:
 
 	float idepth_min;
 	float idepth_max;
+	bool guessed = false; // The range came from a DepthGuess, so there is a depth even before anything was measured.
 	ImmaturePoint(int u_, int v_, FrameHessian* host_, float type, CalibHessian* HCalib);
 	~ImmaturePoint();
 

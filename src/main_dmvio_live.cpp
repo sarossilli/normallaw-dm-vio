@@ -39,6 +39,7 @@
 #include "dso/util/globalCalib.h"
 #include "dso/util/settings.h"
 #include "live/CameraSource.h"
+#include "live/DepthFeed.h"
 #include "live/StreamWrapper.h"
 #include "util/MainSettings.h"
 #include "util/SettingsUtil.h"
@@ -64,6 +65,7 @@ public:
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
+            if(held) return;
             frames.push_back(std::move(frame));
             if(frames.size() > 60)
             {
@@ -99,10 +101,19 @@ public:
         arrived.notify_one();
     }
 
-    void clear()
+    // Forget what is waiting, and take nothing new until release(). For starting again: the first picture is what the
+    // next ones are compared with, so it has to have the new exposure, and no gap after it.
+    void hold()
     {
         std::lock_guard<std::mutex> lock(mutex);
         frames.clear();
+        held = true;
+    }
+
+    void release()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        held = false;
     }
 
     std::atomic<int> dropped{0};
@@ -111,7 +122,7 @@ private:
     std::mutex mutex;
     std::condition_variable arrived;
     std::deque<Frame> frames;
-    bool ended = false;
+    bool ended = false, held = false;
 };
 
 // Thins the camera's frames down to the rate wanted. The camera has no slow mode of its own.
@@ -147,7 +158,8 @@ int main(int argc, char** argv)
     std::string camera, files, tsFile;
     int cameraWidth = 1280, cameraHeight = 800, start = 0, outFd = 1;
     double cameraFps = 100, fps = 20, exposureMs = 0;
-    bool rawOnly = false;
+    int depthFd = -1;
+    bool rawOnly = false, depthStart = false, depthPoints = false;
 
     dmvio::MainSettings mainSettings;
     dmvio::IMUCalibration imuCalibration;
@@ -169,6 +181,10 @@ int main(int argc, char** argv)
     settings.registerArg("fps", fps);
     settings.registerArg("exposureMs", exposureMs); // 0 chooses it from the picture.
     settings.registerArg("outFd", outFd);           // Where the messages in StreamWrapper.h go.
+    settings.registerArg("depthFd", depthFd);       // Where guesses at the depth come from, see DepthFeed.h.
+    settings.registerArg("depthStart", depthStart);   // Use them for starting.
+    settings.registerArg("depthPoints", depthPoints); // Use them for new points.
+    settings.registerArg("depthRange", setting_depthGuessRange);
     settings.registerArg("rawOnly", rawOnly);       // Only pass on the camera's pictures, for calibrating.
     mainSettings.parseArguments(argc, argv, settings);
     disableAllDisplay = true;
@@ -219,6 +235,9 @@ int main(int argc, char** argv)
     const int inWidth = undistort->getOriginalSize()[0], inHeight = undistort->getOriginalSize()[1];
     setGlobalCalib(undistort->getSize()[0], undistort->getSize()[1], undistort->getK().cast<float>());
 
+    std::unique_ptr<dmvio::DepthFeed> depth;
+    if(depthFd >= 0 && !rawOnly && (depthStart || depthPoints)) depth.reset(new dmvio::DepthFeed(depthFd));
+
     FrameQueue queue;
     std::atomic<bool> cameraFailed{false}, relevel{false};
 
@@ -235,7 +254,7 @@ int main(int argc, char** argv)
                 if(relevel.exchange(false))
                 {
                     source->lockExposure();
-                    queue.clear();
+                    queue.release();
                     continue;
                 }
                 if(!pacer.wanted(raw.timestamp)) continue;
@@ -272,8 +291,25 @@ int main(int argc, char** argv)
     Frame frame;
     double badSince = -1, reportAt = seconds() + 1, trackSum = 0, trackMax = 0;
     int id = 0, frames = 0, state = 0;
+    bool unaided = false; // Starting without depth, because there was none yet.
     while(queue.pop(frame, state == 0))
     {
+        cv::Mat picture;
+        // Not with an IMU: it finds out which way is down during the longer start.
+        const bool starting = depth && depthStart && !setting_useIMU && system->needsFirstFrame();
+        const bool first = starting && depth->alive();
+        if(starting) unaided = !first;
+        if(id % 2 == 0 || first)
+            cv::Mat(frame->h, frame->w, CV_32F, frame->image).convertTo(picture, CV_8U);
+        if(first)
+        {
+            // Everything until there is a map depends on this one picture, so its depth is worth a short wait. The
+            // next pictures wait in the queue.
+            state = stream.frameDone(id, picture);
+            system->setDepthGuess(depth->waitFor(id, 0.5));
+        }else if(depth && depthPoints)
+            system->setDepthGuess(depth->newest());
+
         const double began = seconds();
         system->addActiveFrame(frame.get(), id, nullptr, nullptr);
         const double took = seconds() - began;
@@ -281,10 +317,7 @@ int main(int argc, char** argv)
         trackMax = std::max(trackMax, took);
         ++frames;
 
-        cv::Mat picture;
-        if(id % 2 == 0)
-            cv::Mat(frame->h, frame->w, CV_32F, frame->image).convertTo(picture, CV_8U);
-        state = stream.frameDone(id, picture);
+        if(!first) state = stream.frameDone(id, picture);
         ++id;
 
         // DSO only says it is lost when the numbers break. Long before that it can be guessing, for example when
@@ -295,9 +328,10 @@ int main(int argc, char** argv)
         const bool guessing = badSince >= 0 && now - badSince > 1.0;
 
         const bool asked = restartRequested.exchange(false);
-        if(system->isLost || system->initFailed || setting_fullResetRequested || guessing || asked)
+        const bool aid = unaided && state == 0 && depth->alive();
+        if(system->isLost || system->initFailed || setting_fullResetRequested || guessing || asked || aid)
         {
-            printf("RESTART: %s\n", asked ? "asked to" : state == 0 || system->initFailed ? "could not start" : "lost tracking");
+            printf("RESTART: %s\n", asked ? "asked to" : aid ? "depth has come" : state == 0 || system->initFailed ? "could not start" : "lost tracking");
             system.reset();
             setting_fullResetRequested = false;
             stream.reset();
@@ -305,6 +339,7 @@ int main(int argc, char** argv)
             badSince = -1;
             state = 0;
             // The light may have changed, and that may be why it was lost.
+            queue.hold();
             relevel = true;
         }
 

@@ -195,7 +195,7 @@ if (OpenCV_FOUND AND Pangolin_FOUND)
 
 	# normallaw: a live USB camera, watched in a browser. See live/README.md. Uses V4L2, so Linux only.
 	if(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
-		add_executable(dmvio_live src/main_dmvio_live.cpp src/live/CameraSource.cpp src/live/StreamWrapper.cpp)
+		add_executable(dmvio_live src/main_dmvio_live.cpp src/live/CameraSource.cpp src/live/DepthFeed.cpp src/live/StreamWrapper.cpp)
 		target_link_libraries(dmvio_live dmvio ${DMVIO_LINKED_LIBRARIES})
 	endif()
 

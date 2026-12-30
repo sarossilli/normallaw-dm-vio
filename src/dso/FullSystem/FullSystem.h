@@ -28,6 +28,8 @@
 #define MAX_ACTIVE_FRAMES 100
 
 #include <deque>
+#include <memory>
+#include <mutex>
 #include "util/NumType.h"
 #include "util/globalCalib.h"
 #include "vector"
@@ -58,6 +60,7 @@ class PixelSelector;
 class PCSyntheticPoint;
 class CoarseTracker;
 struct FrameHessian;
+struct DepthGuess;
 struct PointHessian;
 class CoarseInitializer;
 struct ImmaturePointTemporaryResidual;
@@ -142,6 +145,13 @@ public:
 	virtual ~FullSystem();
 
 	// adds a new frame, and creates point & residual structs.
+	// The newest guess at the depth of a frame. May be called from any thread, and is used from then on: for starting,
+	// if it is for the frame that comes next, and for new points, if it is for one of the last frames.
+	void setDepthGuess(std::shared_ptr<const DepthGuess> guess);
+
+	// True if the next frame is the one the others are compared with until there is depth.
+	bool needsFirstFrame() const;
+
     void addActiveFrame(ImageAndExposure* image, int id, dmvio::IMUData* imuData, dmvio::GTData* gtData);
 
 	// marginalizes a frame. drops / marginalizes points & residuals.
@@ -200,6 +210,8 @@ private:
 	void activatePointsMT();
 	void activatePointsOldFirst();
 	void flagPointsForRemoval();
+	// Narrows down where new points of this frame can be, if there is a recent guess that fits the map.
+	void useDepthGuess(FrameHessian* newFrame);
 	void makeNewTraces(FrameHessian* newFrame, float* gtDepth);
 	void initializeFromInitializer(FrameHessian* newFrame);
 	void flagFramesForMarginalization(FrameHessian* newFH);
@@ -271,6 +283,8 @@ private:
 
 	// =================== changed by tracker-thread. protected by trackMutex ============
 	boost::mutex trackMutex;
+	std::shared_ptr<const DepthGuess> depthGuess;
+	std::mutex depthGuessMutex;
 	std::vector<FrameShell*> allFrameHistory;
 	std::vector<Sophus::SE3> gtPoses;
 	CoarseInitializer* coarseInitializer;

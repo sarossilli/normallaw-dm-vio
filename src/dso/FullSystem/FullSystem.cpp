@@ -44,6 +44,7 @@
 #include "FullSystem/PixelSelector.h"
 #include "FullSystem/PixelSelector2.h"
 #include "FullSystem/ResidualProjections.h"
+#include "FullSystem/DepthGuess.h"
 #include "FullSystem/ImmaturePoint.h"
 
 #include "FullSystem/CoarseTracker.h"
@@ -917,7 +918,12 @@ void FullSystem::addActiveFrame(ImageAndExposure* image, int id, dmvio::IMUData*
 		{
             // Only in this case no IMU-data is accumulated for the BA as this is the first frame.
 		    dmvio::TimeMeasurement initMeasure("InitializerFirstFrame");
-			const bool usable = coarseInitializer->setFirst(&Hcalib, fh);
+			std::shared_ptr<const DepthGuess> guess;
+			{
+				std::lock_guard<std::mutex> guessLock(depthGuessMutex);
+				if(depthGuess && depthGuess->frame == id) guess = depthGuess;
+			}
+			const bool usable = coarseInitializer->setFirst(&Hcalib, fh, guess.get());
             if(setting_useIMU)
             {
                 gravityInit.addMeasure(*imuData, Sophus::SE3d());
@@ -1426,17 +1432,17 @@ void FullSystem::makeKeyFrame( FrameHessian* fh)
 	{
 		if(allKeyFramesHistory.size()==2 && rmse > 20*benchmark_initializerSlackFactor)
 		{
-			printf("I THINK INITIALIZATINO FAILED! Resetting.\n");
+			printf("I THINK INITIALIZATINO FAILED! Resetting. Error %.1f after %d keyframes.\n", rmse, (int)allKeyFramesHistory.size());
 			initFailed=true;
 		}
 		if(allKeyFramesHistory.size()==3 && rmse > 13*benchmark_initializerSlackFactor)
 		{
-			printf("I THINK INITIALIZATINO FAILED! Resetting.\n");
+			printf("I THINK INITIALIZATINO FAILED! Resetting. Error %.1f after %d keyframes.\n", rmse, (int)allKeyFramesHistory.size());
 			initFailed=true;
 		}
 		if(allKeyFramesHistory.size()==4 && rmse > 9*benchmark_initializerSlackFactor)
 		{
-			printf("I THINK INITIALIZATINO FAILED! Resetting.\n");
+			printf("I THINK INITIALIZATINO FAILED! Resetting. Error %.1f after %d keyframes.\n", rmse, (int)allKeyFramesHistory.size());
 			initFailed=true;
 		}
 	}
@@ -1669,10 +1675,141 @@ void FullSystem::makeNewTraces(FrameHessian* newFrame, float* gtDepth)
 		else newFrame->immaturePoints.push_back(impt);
 
 	}
+	useDepthGuess(newFrame);
 	//printf("MADE %d IMMATURE POINTS!\n", (int)newFrame->immaturePoints.size());
 
 }
 
+
+
+void FullSystem::setDepthGuess(std::shared_ptr<const DepthGuess> guess)
+{
+	std::lock_guard<std::mutex> lock(depthGuessMutex);
+	depthGuess = std::move(guess);
+}
+
+bool FullSystem::needsFirstFrame() const
+{
+	return !initialized && coarseInitializer->frameID < 0;
+}
+
+void FullSystem::useDepthGuess(FrameHessian* newFrame)
+{
+	std::shared_ptr<const DepthGuess> guess;
+	{
+		std::lock_guard<std::mutex> lock(depthGuessMutex);
+		guess = depthGuess;
+	}
+	if(!guess) return;
+
+	// Where the camera was. The guess took time to make, so it is for a frame a little before this one.
+	SE3 guessToWorld;
+	{
+		boost::unique_lock<boost::mutex> lock(shellPoseMutex);
+		const FrameShell* shell = nullptr;
+		for(int i=newFrame->shell->id; i>=0 && i > newFrame->shell->id-10; i--)
+			if(allFrameHistory[i]->incoming_id == guess->frame) shell = allFrameHistory[i];
+		if(!shell || !shell->poseValid) return;
+		guessToWorld = shell->trackingRef ? shell->trackingRef->camToWorld * shell->camToTrackingRef : shell->camToWorld;
+	}
+
+	const float fx=Hcalib.fxl(), fy=Hcalib.fyl(), cx=Hcalib.cxl(), cy=Hcalib.cyl();
+	const int W=wG[0], H=hG[0];
+
+	// Compare it with the points there are. Offsets are log(depth here / depth guessed).
+	struct Known { float u, v, offset; };
+	std::vector<Known> known;
+	for(FrameHessian* host : frameHessians)
+	{
+		const SE3 hostToGuess = guessToWorld.inverse() * host->PRE_camToWorld;
+		const Mat33f R = hostToGuess.rotationMatrix().cast<float>();
+		const Vec3f t = hostToGuess.translation().cast<float>();
+		for(PointHessian* ph : host->pointHessians)
+		{
+			if(!(ph->idepth_scaled > 1e-4)) continue;
+			const Vec3f p = R * Vec3f((ph->u-cx)/fx, (ph->v-cy)/fy, 1) / ph->idepth_scaled + t;
+			if(!(p[2] > 1e-3)) continue;
+			const float u = p[0]/p[2]*fx+cx, v = p[1]/p[2]*fy+cy;
+			if(!(u >= 0 && v >= 0 && u < W && v < H)) continue;
+			known.push_back({u, v, std::log(p[2]) - guess->at(u, v, W, H)});
+		}
+	}
+	if(known.size() < 40) return;
+
+	auto median = [](std::vector<float>& x)
+	{
+		std::nth_element(x.begin(), x.begin()+x.size()/2, x.end());
+		return x[x.size()/2];
+	};
+	std::vector<float> x;
+	for(const Known& k : known) x.push_back(k.offset);
+	const float middle = median(x);
+	for(float& y : x) y = std::fabs(y - middle);
+	if(1.48f * median(x) > 0.35f) return; // It does not look like this place.
+
+	// The guess is often off by a different amount in each part of the picture.
+	const int GX=8, GY=6;
+	float local[GY][GX];
+	const float reach = W / 8.0f;
+	auto correction = [&](float u, float v)
+	{
+		float sum = middle, weight = 1;
+		for(const Known& k : known)
+		{
+			if(std::fabs(k.offset - middle) > 1) continue;
+			const float d2 = ((k.u-u)*(k.u-u) + (k.v-v)*(k.v-v)) / (reach*reach);
+			if(d2 > 9) continue;
+			const float g = std::exp(-0.5f*d2);
+			sum += g*k.offset; weight += g;
+		}
+		return sum / weight;
+	};
+	for(int y=0;y<GY;y++) for(int i=0;i<GX;i++) local[y][i] = correction((i+0.5f)*W/GX, (y+0.5f)*H/GY);
+	auto depthAt = [&](float u, float v)
+	{
+		const float gx = std::min(std::max(u*GX/W-0.5f, 0.0f), GX-1.001f), gy = std::min(std::max(v*GY/H-0.5f, 0.0f), GY-1.001f);
+		const int ix=(int)gx, iy=(int)gy;
+		const float a=gx-ix, b=gy-iy;
+		const float c = (1-b)*((1-a)*local[iy][ix]+a*local[iy][ix+1]) + b*((1-a)*local[iy+1][ix]+a*local[iy+1][ix+1]);
+		return std::exp(guess->at(u, v, W, H) + c);
+	};
+	for(Known& k : known)
+		k.offset = std::fabs(k.offset + guess->at(k.u, k.v, W, H) - std::log(depthAt(k.u, k.v)));
+	x.clear();
+	for(const Known& k : known) x.push_back(k.offset);
+	const float spread = std::max(1.48f * median(x), 0.05f);
+
+	const SE3 newToGuess = guessToWorld.inverse() * newFrame->PRE_camToWorld;
+	const Mat33f R = newToGuess.rotationMatrix().cast<float>();
+	const Vec3f t = newToGuess.translation().cast<float>();
+	int used = 0;
+	for(ImmaturePoint* ph : newFrame->immaturePoints)
+	{
+		const Vec3f ray = R * Vec3f((ph->u-cx)/fx, (ph->v-cy)/fy, 1);
+		if(!(ray[2] > 0.1f)) continue;
+		// Which pixel of the guess shows this point depends on how far away it is, so go back and forth.
+		float z = depthAt(std::min(std::max(ray[0]/ray[2]*fx+cx, 0.0f), W-1.0f), std::min(std::max(ray[1]/ray[2]*fy+cy, 0.0f), H-1.0f));
+		bool inside = false;
+		for(int i=0;i<4;i++)
+		{
+			const Vec3f p = ray*z + t;
+			if(!(p[2] > 1e-3)) { inside = false; break; }
+			const float u = p[0]/p[2]*fx+cx, v = p[1]/p[2]*fy+cy;
+			inside = u >= 0 && v >= 0 && u < W && v < H;
+			if(!inside) break;
+			z = (depthAt(u, v) - t[2]) / ray[2];
+			if(!(z > 1e-3)) { inside = false; break; }
+		}
+		if(!inside) continue;
+		const float factor = std::exp(setting_depthGuessRange * spread);
+		ph->idepth_min = 1/(z*factor);
+		ph->idepth_max = factor/z;
+		ph->guessed = true;
+		used++;
+	}
+	if(!setting_debugout_runquiet)
+		printf("DEPTH GUESS: %d of %d new points, off by %.0f%%\n", used, (int)newFrame->immaturePoints.size(), 100*spread);
+}
 
 
 void FullSystem::setPrecalcValues()

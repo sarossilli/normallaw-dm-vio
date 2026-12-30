@@ -38,6 +38,7 @@
 namespace dso
 {
 struct CalibHessian;
+struct DepthGuess;
 struct FrameHessian;
 
 
@@ -55,6 +56,10 @@ public:
 	bool isGood_new;
 	float idepth_new;
 	Vec2f energy_new;
+
+	// Inverse depth to start from, and to stay near while there is too little movement to measure it. 1 everywhere,
+	// or the shape a DepthGuess gives. iR and idepth are compared with it when points learn from each other.
+	float prior;
 
 	float iR;
 	float iRSumNum;
@@ -86,7 +91,8 @@ public:
 
 
 	// False if the picture has too little detail to start from. It is not kept then, and the next one can be tried.
-	bool setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian);
+	// guess: the depth of this picture, if there is one.
+	bool setFirst(	CalibHessian* HCalib, FrameHessian* newFrameHessian, const DepthGuess* guess = nullptr);
 	bool trackFrame(FrameHessian* newFrameHessian, std::vector<IOWrap::Output3DWrapper*> &wraps);
 
 	int frameID;
@@ -119,6 +125,7 @@ private:
 
 	bool snapped;
 	int snappedAt;
+	bool guessed; // The depth of the first picture is known roughly, so there is no need to wait for movement.
 
 	// pyramid images & levels on all levels
 	Eigen::Vector3f* dINew[PYR_LEVELS];

@@ -44,6 +44,7 @@ class Hub:
         self.lock = threading.Lock()
         self.pages = set()
         self.state = {}
+        self.guess = lambda m: None  # Takes depth for DM-VIO.
         self.clear()
 
     def clear(self):
@@ -90,6 +91,11 @@ class Hub:
         """What depth/depth.py found, for the open pages."""
         if kind == b"S":
             return self.update(depth=json.loads(payload))
+        if kind == b"G":
+            # Frame numbers start again with DM-VIO, so an old one could be taken for a new one.
+            if struct.unpack_from("<I", payload)[0] == page.maps:
+                self.guess(message(kind, payload[4:]))
+            return
         with self.lock:
             m = message(kind, payload)
             if kind == b"O":
@@ -148,6 +154,8 @@ class Runner(threading.Thread):
             d.mkdir(parents=True, exist_ok=True)
         self.mode, self.child, self.finish = args.mode, None, False
         self.switched = threading.Event()
+        self.depth, self.depth_lock = None, threading.Lock()
+        hub.guess = self.send_depth
 
     def request(self, action):
         """Called from the pages."""
@@ -178,10 +186,19 @@ class Runner(threading.Thread):
                 self.hub.update(error=error)
             self.switched.wait(2)  # The camera may come back.
 
+    def send_depth(self, m):
+        with self.depth_lock:
+            if self.depth is not None:
+                try:
+                    os.write(self.depth, m)
+                except OSError:
+                    pass  # DM-VIO has ended. The next one gets a new pipe.
+
     def start_child(self, extra):
         read, write = os.pipe()
+        depth_read, depth_write = os.pipe()
         a = self.args
-        cmd = ["dmvio_live", "quiet=1", f"outFd={write}", f"cameraWidth={a.width}",
+        cmd = ["dmvio_live", "quiet=1", f"outFd={write}", f"depthFd={depth_read}", f"cameraWidth={a.width}",
                f"cameraHeight={a.height}", f"cameraFps={a.camera_fps}", f"exposureMs={a.exposure_ms}",
                f"resultsPrefix={self.results}/"]
         cmd += ([f"files={a.replay}", f"start={a.replay_start}"] if a.replay else [f"camera={a.camera}"])
@@ -191,8 +208,16 @@ class Runner(threading.Thread):
         with open(self.results / "log.txt", "w") as log:
             self.child = subprocess.Popen(
                 ["taskset", "-c", ",".join(map(str, cores)), *cmd, *extra],
-                stdout=log, stderr=subprocess.STDOUT, pass_fds=[write], cwd=self.results)
+                stdout=log, stderr=subprocess.STDOUT, pass_fds=[write, depth_read], cwd=self.results)
         os.close(write)
+        os.close(depth_read)
+        with self.depth_lock:
+            if self.depth is not None:
+                os.close(self.depth)
+            # Without a reader the pipe would fill up and block.
+            self.depth = depth_write if "depthStart=1" in extra else None
+            if self.depth is None:
+                os.close(depth_write)
         return os.fdopen(read, "rb", buffering=1 << 20)
 
     def messages(self, extra):
@@ -243,7 +268,8 @@ class Runner(threading.Thread):
             calib = self.folder / "camera.txt"
             calib.write_text(calibrate.calibration_file(k, d, size, half))
         self.hub.update(calibrated=known)
-        extra = ["preset=1", *([] if a.full else LIGHT), "mode=1", "useimu=0", f"fps={a.fps}", f"calib={calib}"]
+        extra = ["preset=1", *([] if a.full else LIGHT), "mode=1", "useimu=0", f"fps={a.fps}", f"calib={calib}",
+                 *(["depthStart=1", "depthPoints=1"] if a.use_depth else [])]
         for kind, payload in self.messages(extra):
             if kind == b"S":
                 self.hub.update(error=None, **json.loads(payload))
@@ -429,6 +455,8 @@ def main():
     ap.add_argument("--full", action="store_true", help="2000 points instead of 800")
     ap.add_argument("--calibrate", dest="mode", action="store_const", const="calibrate", default="track",
                     help="start with measuring the lens (also a button on the page)")
+    ap.add_argument("--use-depth", action="store_true",
+                    help="let DM-VIO use the depth guess, for starting and for new points")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--data", type=Path, default=Path("/data"))
     ap.add_argument("--calib", type=Path, help="use this DM-VIO camera file")

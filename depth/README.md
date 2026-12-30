@@ -6,7 +6,7 @@ on the RK3588's NPU, so DM-VIO keeps the fast CPU cores.
 
 `live/run.sh` starts it with the live view. `LIVE_DEPTH=0 live/run.sh` leaves it out.
 
-**It only shows obstacles. Do not let anything steer by it.**
+**Do not let anything steer by the obstacles. They are for looking at.**
 
 - The distances are a guess. The network has never measured anything, and it does
   not know this lens. On one recorded flight (EuRoC MH_03) its metre was right to
@@ -33,9 +33,41 @@ on the RK3588's NPU, so DM-VIO keeps the fast CPU cores.
 A new DM-VIO map (after tracking is lost) starts with no obstacles, and needs
 about ten pictures with enough DM-VIO points before it marks any.
 
+## Depth for DM-VIO itself
+
+Off, unless `live/run.sh` gets `--use-depth`. DM-VIO normally has to see things
+from two places before it knows any depth, so it cannot start while the camera
+only turns. With `--use-depth` it takes the network's depth for:
+
+- **Starting.** The first picture gets its shape from the network, and tracking
+  starts two pictures later. DM-VIO waits up to half a second for that depth.
+- **New points.** Each is looked for near the guessed depth, not everywhere. While
+  the camera only turns, new points are held at the guess until movement
+  measures them.
+
+No obstacles are marked until the camera has moved, because there is nothing measured
+to compare the guess with.
+
+Only the shape is used, never the metre. The size of the map is as unknown as before.
+
+Measured on a PC, with the depth arriving as late as on the Pi (0.1 s):
+
+| | without | with |
+|---|---|---|
+| Starts that failed, on three EuRoC flights (MH_03, 04 and 05), restarting every 4 s | 13 of 94 | 0 of 84 |
+| Camera that only turns, 28 s, three made-up recordings | never starts | tracks from the second start on |
+| Position error over each flight, about 65 s, after scaling | 0.11, 0.16, 0.08 m | 0.11, 0.13, 0.09 m |
+
+So it helps with starting, and changes little once DM-VIO is running. The turning
+recordings are one still picture each, panned with noise added. A hand-held camera
+and other places are not tested, and nor is this on the Pi. With an IMU the quick
+start stays off, because DM-VIO finds out which way is down during the longer one.
+
 ## Speed
 
-Not measured on the Pi yet. The model is not reduced to 8 bits, because that
+On the Pi's NPU the model alone takes 84.5 ms (median of 300 runs, at most 89),
+so 11 to 12 pictures per second. How warm the Pi gets, and how fast it is next to
+DM-VIO, is not measured yet. The model is not reduced to 8 bits, because that
 needs hundreds of example pictures with known depth. If it is too slow, try
 416x256 first: on the recorded flight it was slightly less accurate.
 

@@ -12,8 +12,10 @@ the messages it gets. It sends:
                       far), uint32 length of the JSON, JSON, then int16[3] cubes.
                       Replaces the last one.
   'S' status          JSON text
+  'G' guess           uint32 which map, then what src/live/DepthFeed.h describes.
+                      For DM-VIO itself, which may use it.
 
-This only shows obstacles. Nothing steers by it.
+Nothing steers by the obstacles. They are only shown.
 """
 import argparse
 import json
@@ -145,6 +147,10 @@ def work(model, connection, args):
         start = time.monotonic()
         log_depth = model(gray)
         times.append(time.monotonic() - start)
+        # First, because DM-VIO may be waiting for it.
+        rows, columns = log_depth.shape
+        connection.sendall(message(b"G", struct.pack("<I", maps) + frame[:4] + struct.pack("<HH", columns, rows)
+                                   + log_depth.astype("<f2").tobytes()))
         size = gray.shape[1], gray.shape[0]
         state, at = struct.unpack_from("<I", frame, 4)[0], struct.unpack_from("<12f", frame, 8)
         k = struct.unpack_from("<4f", frame, 56)
