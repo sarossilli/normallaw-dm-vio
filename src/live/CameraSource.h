@@ -47,6 +47,9 @@ public:
 
     // For the status line, for example "8.3 ms, gain 20".
     virtual std::string exposure() const { return ""; }
+
+    // Seconds. 0 if it is not known.
+    virtual double exposureTime() const { return 0; }
 };
 
 // A UVC camera in MJPG mode, read directly with V4L2.
@@ -60,6 +63,7 @@ public:
     bool next(RawFrame& frame) override;
     void lockExposure() override;
     std::string exposure() const override;
+    double exposureTime() const override { return exposure100us * 1e-4; }
 
 private:
     struct Buffer

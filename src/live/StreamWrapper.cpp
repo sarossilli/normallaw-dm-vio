@@ -25,7 +25,9 @@
 #include <unistd.h>
 
 #include "FullSystem/HessianBlocks.h"
+#include "GTSAMIntegration/PoseTransformationIMU.h"
 #include "util/FrameShell.h"
+#include "util/settings.h"
 
 using namespace dmvio;
 
@@ -39,9 +41,9 @@ template<typename T> void append(std::vector<unsigned char>& out, const T& value
     memcpy(out.data() + at, &value, sizeof(T));
 }
 
-void fillPose(float* out, const dso::SE3& camToWorld, dso::CalibHessian* calib)
+void fillPose(float* out, const dso::SE3& camToWorld, const dso::SO3& world, dso::CalibHessian* calib)
 {
-    const Eigen::Matrix<double, 3, 4> m = camToWorld.matrix3x4();
+    const Eigen::Matrix<double, 3, 4> m = world.matrix() * camToWorld.matrix3x4();
     for(int r = 0; r < 3; ++r)
         for(int c = 0; c < 4; ++c)
             out[r * 4 + c] = (float) m(r, c);
@@ -91,7 +93,7 @@ void StreamWrapper::publishKeyframes(std::vector<dso::FrameHessian*>& frames, bo
         append(m.payload, (int32_t) frame->shell->id);
         append(m.payload, (uint32_t) final);
         float values[16];
-        fillPose(values, frame->PRE_camToWorld, HCalib);
+        fillPose(values, frame->PRE_camToWorld, toWorld(frame->PRE_camToWorld), HCalib);
         append(m.payload, values);
         appendPoints(m.payload, frame->pointHessians);
         appendPoints(m.payload, frame->pointHessiansMarginalized);
@@ -101,14 +103,53 @@ void StreamWrapper::publishKeyframes(std::vector<dso::FrameHessian*>& frames, bo
 
 void StreamWrapper::publishCamPose(dso::FrameShell* frame, dso::CalibHessian* HCalib)
 {
-    fillPose(pose, frame->camToWorld, HCalib);
+    fillPose(pose, frame->camToWorld, toWorld(frame->camToWorld), HCalib);
     poseGood = frame->trackingWasGood;
     havePose = true;
+}
+
+void StreamWrapper::publishTransformDSOToIMU(const TransformDSOToIMU& transform)
+{
+    scale = transform.getScale();
+}
+
+void StreamWrapper::publishSystemStatus(SystemStatus status)
+{
+    inertial = status == VISUAL_INERTIAL;
+}
+
+dso::SO3 StreamWrapper::toWorld(const dso::SE3& camToWorld)
+{
+    // Called by both of DM-VIO's threads.
+    std::lock_guard<std::mutex> lock(worldMutex);
+    if(!haveWorld && dso::setting_useIMU)
+    {
+        // Turn z up into y down, with the first camera looking along z. Looking straight up or down any heading does.
+        Eigen::Vector3d ahead = camToWorld.rotationMatrix().col(2);
+        ahead.z() = 0;
+        if(ahead.norm() < 1e-3) ahead = Eigen::Vector3d::UnitX();
+        ahead.normalize();
+        const Eigen::Vector3d down = -Eigen::Vector3d::UnitZ();
+        Eigen::Matrix3d m;
+        m.row(0) = down.cross(ahead).transpose();
+        m.row(1) = down.transpose();
+        m.row(2) = ahead.transpose();
+        world = dso::SO3(Eigen::Quaterniond(m).normalized());
+    }
+    haveWorld = true;
+    return world;
 }
 
 void StreamWrapper::reset()
 {
     havePose = false;
+    inertial = false;
+    scale = 0;
+    {
+        std::lock_guard<std::mutex> lock(worldMutex);
+        haveWorld = false;
+        world = dso::SO3();
+    }
     Message m;
     m.type = 'R';
     push(std::move(m));
@@ -135,11 +176,12 @@ void StreamWrapper::status(const std::string& json)
     push(std::move(m));
 }
 
-void StreamWrapper::raw(const std::vector<unsigned char>& jpeg)
+void StreamWrapper::raw(double timestamp, const std::vector<unsigned char>& jpeg)
 {
     Message m;
     m.type = 'J';
-    m.payload = jpeg;
+    append(m.payload, timestamp);
+    m.payload.insert(m.payload.end(), jpeg.begin(), jpeg.end());
     push(std::move(m));
 }
 

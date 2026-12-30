@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Run DM-VIO live on the USB camera, and watch it in a browser on any computer
-# that can reach this one. Camera only: no IMU, and it never talks to the
-# flight controller.
+# that can reach this one. With the flight controller on USB it also uses its IMU,
+# and asks it for nothing but motion data and the time.
 #
 # Usage:
 #   live/run.sh                # then open the address it prints
@@ -18,6 +18,8 @@
 #                 checkout (default on 64-bit ARM: the newest published one)
 #   DMVIO_JOBS    compiler jobs (default: what the memory allows)
 #   LIVE_CAMERA   the camera (default: the Arducam OV9281, or else the first one)
+#   LIVE_IMU      the flight controller's serial device, or 0 to leave its IMU out
+#                 (default: an ArduPilot board on USB, also when plugged in later)
 #   LIVE_ADDRESS  the address to serve on (default: Tailscale's if it is up,
 #                 or else every network this computer is on)
 #   LIVE_PORT     default 8090
@@ -104,9 +106,18 @@ if [ "$depth" != 0 ]; then
     || echo "No depth: its container did not start"
 fi
 
+# Its USB port shows up as a modem (major number 166), a serial adapter as 188.
+imu="${LIVE_IMU:-/dev/serial/by-id/usb-ArduPilot*-if00}"
+imu_options=() imu_arguments=()
+if [ "$imu" != 0 ]; then
+  imu_options=(--device-cgroup-rule 'c 166:* rw' --device-cgroup-rule 'c 188:* rw'
+    --group-add "$(getent group dialout | cut -d: -f3)")
+  imu_arguments=(--imu "$imu")
+fi
+
 options=(--rm --init --name normallaw-live --user "$(id -u):$(id -g)"
   --group-add "$(stat -L -c %g "$camera")"
   -v "$DATA:/data" -v /sys:/sys:ro -v /dev:/dev:ro --device-cgroup-rule 'c 81:* rw'
-  -p "$address:$PORT:8090")
+  "${imu_options[@]}" -p "$address:$PORT:8090")
 [ -t 0 ] && options+=(-it)
-exec "${DOCKER[@]}" run "${options[@]}" "$IMAGE" --camera "$camera" "$@"
+exec "${DOCKER[@]}" run "${options[@]}" "$IMAGE" --camera "$camera" "${imu_arguments[@]}" "$@"
