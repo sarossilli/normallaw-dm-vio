@@ -503,6 +503,13 @@ float FullSystem::optimize(int mnumOptIts)
         }
 
         solveSystem(iteration, lambda);
+		if(!ef->stepIsFinite)
+		{
+			// The numbers have broken down, and that does not mend itself. Keep the last good state, and start again.
+			std::cout << "Tracking lost in bundle adjustment!" << std::endl;
+			isLost = true;
+			break;
+		}
 		double incDirChange = (1e-20 + previousX.dot(ef->lastX)) / (1e-20 + previousX.norm() * ef->lastX.norm());
 		previousX = ef->lastX;
 

@@ -267,6 +267,7 @@ void EnergyFunctional::accumulateSCF_MT(MatXX &H, VecX &b, bool MT)
 void EnergyFunctional::resubstituteF_MT(VecX x, CalibHessian* HCalib, bool MT)
 {
 	assert(x.size() == CPARS+nFrames*8);
+	stepIsFinite = x.allFinite();
 
 	VecXf xF = x.cast<float>();
 	HCalib->step = - x.head<CPARS>();
@@ -316,7 +317,11 @@ void EnergyFunctional::resubstituteFPt(
 		}
 
 		p->data->step = - b*p->HdiF;
-		assert(std::isfinite(p->data->step));
+		if(!std::isfinite(p->data->step))
+		{
+			p->data->step = 0;
+			stepIsFinite = false;
+		}
 	}
 }
 

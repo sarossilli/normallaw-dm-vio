@@ -30,6 +30,7 @@
 #include "util/NumType.h"
 #include "util/IndexThreadReduce.h"
 #include "vector"
+#include <atomic>
 #include <math.h>
 #include "map"
 
@@ -114,6 +115,7 @@ public:
 	MatXX lastHS;
 	VecX lastbS;
 	VecX lastX;
+	std::atomic<bool> stepIsFinite{true}; // False if solveSystemF got a NaN or infinite step for any frame or point.
 	std::vector<VecX> lastNullspaces_forLogging;
 	std::vector<VecX> lastNullspaces_pose;
 	std::vector<VecX> lastNullspaces_scale;
