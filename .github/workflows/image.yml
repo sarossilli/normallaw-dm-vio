@@ -114,6 +114,12 @@ jobs:
             --output "type=image,name=$IMAGE:ccache,push=true" - < bench/Dockerfile.ccache \
             || echo "::warning::Could not save the compiler cache"
 
+      - name: Test the link to the flight controller
+        if: steps.tested.outputs.found != 'true'
+        run: |
+          docker run --rm --network none -v "$PWD/live/test_imu.py:/opt/dmvio/live/test_imu.py:ro" \
+            --workdir /opt/dmvio/live --entrypoint python3 "$IMAGE:sha-$COMMIT" -m unittest -v test_imu
+
       # ETH limits how often it can be downloaded, so keep our copy. Saved as
       # soon as it is complete, even if a later step fails.
       - uses: actions/cache/restore@v4

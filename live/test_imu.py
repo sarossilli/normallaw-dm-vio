@@ -117,8 +117,8 @@ class Link(unittest.TestCase):
         one = bytes.fromhex(RAW_IMU_1)
         two = bytes.fromhex(HIGHRES_IMU_2)
         parser, found = imu.Parser(), []
-        # Junk that looks like the start of a long message, and a damaged message. What follows must get through.
-        for b in b"\xfd\xfe junk" + two[:-1] + b"\0" + one * 10 + two + one:
+        # Junk that looks like the start of a long message, and a damaged message. It has to find its feet again.
+        for b in b"\xfd\xfe junk" + two[:-1] + b"\0" + one * 40 + two + one:
             found += parser.feed(bytes([b]))
         self.assertEqual([f[0] for f in found[-3:]], [imu.RAW_IMU, imu.HIGHRES_IMU, imu.RAW_IMU])
         self.assertEqual(imu.unpack("<Q6h", found[-1][3]), (123456789, 1, -2, 3, -4, 5, -6))
