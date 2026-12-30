@@ -22,6 +22,8 @@ import cv2
 import numpy as np
 
 import calibrate
+import calibrate_imu
+import imu
 
 HERE = Path(__file__).resolve().parent
 KEEP_KEYFRAMES = 3000  # About 10 minutes of moving. Older parts of the map go.
@@ -31,6 +33,12 @@ KEEP_PATH = 36000  # 30 minutes at 20 fps
 # for the drone, "full" is DM-VIO's own default.
 LIGHT = ["setting_desiredImmatureDensity=600", "setting_desiredPointDensity=800",
          "setting_minFrames=4", "setting_maxFrames=6", "setting_maxOptIterations=4"]
+
+
+# How far the IMU is trusted. These are DM-VIO's values for the EuRoC drone, which are far above the sensor's own noise
+# on purpose, because vibration and small errors in time and mounting add to it. Not tuned for this drone yet.
+IMU_NOISE = ["accelerometer_noise_density=0.2", "gyroscope_noise_density=0.016968",
+             "accelerometer_random_walk=0.003", "gyroscope_random_walk=0.000019393", "integration_sigma=0.316227"]
 
 
 def message(kind, payload=b""):
@@ -136,18 +144,29 @@ class Page:
 
 
 class Runner(threading.Thread):
-    """Keeps DM-VIO running, and switches between it and calibrating."""
+    """Keeps DM-VIO running, and switches between it and calibrating.
+
+    It uses the flight controller's IMU when there is one that has been
+    calibrated, and only the camera when not."""
 
     def __init__(self, args, hub):
         super().__init__(daemon=True)
         self.args, self.hub = args, hub
         self.folder = args.data / "camera"
-        self.lens = self.folder / "lens.json"
+        self.lens, self.mount = self.folder / "lens.json", self.folder / "imu.json"
         self.results = args.data / "live"
         for d in (self.folder, self.results):
             d.mkdir(parents=True, exist_ok=True)
         self.mode, self.child, self.finish = args.mode, None, False
         self.switched = threading.Event()
+        self.inertial = False
+        self.imu = (imu.Recording(args.replay_imu) if args.replay_imu else
+                    imu.FlightController(args.imu, self.imu_changed) if args.imu else None)
+
+    def imu_changed(self):
+        self.hub.update(imu=self.imu.state)
+        if self.imu.ready and self.mode == "track" and not self.inertial and self.mount.exists() and self.child:
+            self.child.terminate()  # It starts again, with the IMU.
 
     def request(self, action):
         """Called from the pages."""
@@ -155,20 +174,23 @@ class Runner(threading.Thread):
             self.child.send_signal(signal.SIGUSR1)
         elif action == "finish" and self.mode == "calibrate":
             self.finish = True
-        elif action in ("track", "calibrate"):
+        elif action in ("track", "calibrate", "calibrate-imu"):
             self.mode = action
             self.switched.set()
             if self.child:
                 self.child.terminate()
 
     def run(self):
+        if self.imu:
+            self.hub.update(imu=self.imu.state)
+            self.imu.start()
         while True:
             self.switched.clear()
             mode = self.mode
             self.hub.send(b"R")
             self.hub.update(mode=mode, error=None, calibration=None, fps=None)
             try:
-                error = self.track() if mode == "track" else self.calibrate()
+                error = {"track": self.track, "calibrate": self.calibrate, "calibrate-imu": self.calibrate_imu}[mode]()
             except Exception as e:
                 error = f"{type(e).__name__}: {e}"
             if self.switched.is_set() or self.mode != mode:
@@ -178,8 +200,13 @@ class Runner(threading.Thread):
                 self.hub.update(error=error)
             self.switched.wait(2)  # The camera may come back.
 
-    def start_child(self, extra):
+    def start_child(self, extra, inertial=False):
         read, write = os.pipe()
+        passed = [write]
+        if inertial:
+            motion, feed = os.pipe()
+            passed.append(motion)
+            extra = [*extra, f"imuFd={motion}"]
         a = self.args
         cmd = ["dmvio_live", "quiet=1", f"outFd={write}", f"cameraWidth={a.width}",
                f"cameraHeight={a.height}", f"cameraFps={a.camera_fps}", f"exposureMs={a.exposure_ms}",
@@ -191,12 +218,15 @@ class Runner(threading.Thread):
         with open(self.results / "log.txt", "w") as log:
             self.child = subprocess.Popen(
                 ["taskset", "-c", ",".join(map(str, cores)), *cmd, *extra],
-                stdout=log, stderr=subprocess.STDOUT, pass_fds=[write], cwd=self.results)
-        os.close(write)
+                stdout=log, stderr=subprocess.STDOUT, pass_fds=passed, cwd=self.results)
+        for fd in passed:
+            os.close(fd)
+        if inertial:
+            self.imu.feed(feed)
         return os.fdopen(read, "rb", buffering=1 << 20)
 
-    def messages(self, extra):
-        with self.start_child(extra) as stream:
+    def messages(self, extra, inertial=False):
+        with self.start_child(extra, inertial) as stream:
             try:
                 while not self.switched.is_set():
                     head = stream.read(5)
@@ -242,9 +272,21 @@ class Runner(threading.Thread):
             k, d = (lens["k"], lens["d"]) if known else calibrate.rough_guess(size)
             calib = self.folder / "camera.txt"
             calib.write_text(calibrate.calibration_file(k, d, size, half))
-        self.hub.update(calibrated=known)
-        extra = ["preset=1", *([] if a.full else LIGHT), "mode=1", "useimu=0", f"fps={a.fps}", f"calib={calib}"]
-        for kind, payload in self.messages(extra):
+        extra = ["preset=1", *([] if a.full else LIGHT), "mode=1", f"fps={a.fps}", f"calib={calib}"]
+        # A replay is of the EuRoC drone, whose mounting DM-VIO knows by itself.
+        mounted = bool(a.replay_imu) or self.mount.exists()
+        self.inertial = bool(self.imu and self.imu.ready and mounted and known)
+        if self.inertial:
+            extra += ["useimu=1", *IMU_NOISE]
+            if not a.replay_imu:
+                mount = json.loads(self.mount.read_text())
+                chain = self.folder / "imu.yaml"
+                chain.write_text(calibrate_imu.camchain(mount["rotation"], a.imu_at))
+                extra += [f"imuCalib={chain}", f"imuTimeShift={mount['timeShift']:.6f}"]
+        else:
+            extra.append("useimu=0")
+        self.hub.update(calibrated=known, imuCalibrated=mounted, inertial=self.inertial, metresPerUnit=None)
+        for kind, payload in self.messages(extra, self.inertial):
             if kind == b"S":
                 self.hub.update(error=None, **json.loads(payload))
             else:
@@ -259,7 +301,7 @@ class Runner(threading.Thread):
         def read():
             for kind, payload in self.messages(["rawOnly=1", "fps=10"]):
                 if kind == b"J":
-                    work.put(payload)
+                    work.put(payload[8:])
             work.put(None)
 
         reader = threading.Thread(target=read, daemon=True)
@@ -295,6 +337,66 @@ class Runner(threading.Thread):
         self.child.terminate()
         reader.join()
         self.switched.wait()  # The page has the button that goes on from here.
+        return None
+
+    def calibrate_imu(self):
+        if not self.lens.exists():
+            return "Calibrate the lens first"
+        lens = json.loads(self.lens.read_text())
+        if tuple(lens["size"]) != (self.args.width, self.args.height):
+            return "Calibrate the lens again first: it was for another picture size"
+        if not (self.imu and self.imu.ready):
+            return "No motion data from the flight controller"
+        work, began, done = Newest(), time.monotonic(), False
+        solver = calibrate_imu.ImuCalibrator(lens["k"], lens["d"])
+
+        def read():
+            for kind, payload in self.messages(["rawOnly=1", "fps=20"]):
+                if kind == b"J":
+                    work.put(payload)
+            work.put(None)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        while (payload := work.get()) is not None:
+            taken, = struct.unpack_from("<d", payload)
+            gray = cv2.imdecode(np.frombuffer(payload, np.uint8, offset=8), cv2.IMREAD_GRAYSCALE)
+            if gray is None:
+                continue
+            corners = solver.find(gray)
+            used = solver.add(taken, corners)
+            view = cv2.cvtColor(cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA),
+                                cv2.COLOR_GRAY2BGR)
+            if used:
+                for x, y in corners / 2:
+                    cv2.circle(view, (int(x), int(y)), 3, (80, 220, 80), -1)
+            self.hub.update(error=None, calibration=dict(solver.progress(), found=used))
+            self.hub.send(b"J", cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes(), picture=True)
+            if not self.imu.ready:
+                self.child.terminate()
+                reader.join()
+                return "The flight controller stopped sending motion data"
+            if solver.ready():
+                done = True
+                break
+            if time.monotonic() - began > imu.KEEP_SECONDS - 5:
+                # Motion data is only kept this long. Start again rather than solve with too little movement.
+                began, solver = time.monotonic(), calibrate_imu.ImuCalibrator(lens["k"], lens["d"])
+        if not done:
+            reader.join()
+            return self.why()
+        self.hub.update(calibration=dict(solver.progress(), solving=True))
+        time.sleep(0.5)  # for the samples just after the last picture
+        result = solver.solve(self.imu.between(began - 1, time.monotonic()))
+        name = self.mount if result["good"] else self.folder / "imu-rejected.json"
+        if self.mount.exists() and result["good"]:
+            self.mount.replace(self.folder / "imu-previous.json")
+        name.write_text(json.dumps(result, indent=1))
+        print(f"imu mounting: {result}", flush=True)
+        self.hub.update(calibration=dict(solver.progress(), result=result))
+        self.child.terminate()
+        reader.join()
+        self.switched.wait()
         return None
 
 
@@ -370,6 +472,9 @@ class DepthSocket(threading.Thread):
             pass
 
 
+ACTIONS = ("restart", "track", "calibrate", "calibrate-imu", "finish")
+
+
 def handler(hub, runner):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -406,7 +511,7 @@ def handler(hub, runner):
 
         def do_POST(self):
             # Another web site cannot send this header, so it cannot press the buttons.
-            if self.headers.get("X-Live") != "1" or self.path[1:] not in ("restart", "track", "calibrate", "finish"):
+            if self.headers.get("X-Live") != "1" or self.path[1:] not in ACTIONS:
                 return self.send_error(403)
             runner.request(self.path[1:])
             self.send_response(204)
@@ -429,14 +534,20 @@ def main():
     ap.add_argument("--full", action="store_true", help="2000 points instead of 800")
     ap.add_argument("--calibrate", dest="mode", action="store_const", const="calibrate", default="track",
                     help="start with measuring the lens (also a button on the page)")
+    ap.add_argument("--imu", default="", help="the flight controller's USB serial device")
+    ap.add_argument("--imu-at", type=lambda s: [float(x) for x in s.split(",")], default=[0, 0, 0],
+                    help="where the flight controller is, seen from the lens, in metres: right,down,ahead")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--data", type=Path, default=Path("/data"))
     ap.add_argument("--calib", type=Path, help="use this DM-VIO camera file")
     ap.add_argument("--cores", type=lambda s: [int(x) for x in s.split(",")], help="default: the fastest ones")
     ap.add_argument("--replay", type=Path, help="play a folder of images instead of the camera")
     ap.add_argument("--replay-times", type=Path)
+    ap.add_argument("--replay-imu", type=Path, help="and its motion data, in the EuRoC layout")
     ap.add_argument("--replay-start", type=int, default=0)
     args = ap.parse_args()
+    if len(args.imu_at) != 3:
+        ap.error("--imu-at needs three numbers")
 
     hub = Hub()
     runner = Runner(args, hub)

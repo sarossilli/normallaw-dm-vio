@@ -19,6 +19,7 @@
 #define DMVIO_STREAMWRAPPER_H
 
 #include "dso/IOWrapper/Output3DWrapper.h"
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -41,7 +42,10 @@ namespace dmvio
  *                   Replaces what was sent before with the same id.
  *   'F' frame       uint32 id, uint32 state, float[12] camToWorld, float[4] fx fy cx cy, then a JPEG, or nothing.
  *                   State 0: starting, no position yet. 1: tracking. 2: tracking badly.
- *   'J' raw frame   JPEG as it came from the camera
+ *   'J' raw frame   double time in seconds, then the JPEG as it came from the camera
+ *
+ * The world's y axis points down, as in a picture. Without an IMU that is the first picture's down, and with one it is
+ * the real down.
  */
 class StreamWrapper : public dso::IOWrap::Output3DWrapper
 {
@@ -52,6 +56,8 @@ public:
     // Called by DM-VIO.
     void publishKeyframes(std::vector<dso::FrameHessian*>& frames, bool final, dso::CalibHessian* HCalib) override;
     void publishCamPose(dso::FrameShell* frame, dso::CalibHessian* HCalib) override;
+    void publishTransformDSOToIMU(const TransformDSOToIMU& transform) override;
+    void publishSystemStatus(SystemStatus status) override;
     void reset() override;
 
     // Called after DM-VIO has finished with a frame. Pass an empty image to send only the pose.
@@ -59,7 +65,10 @@ public:
     int frameDone(int id, const cv::Mat& image);
 
     void status(const std::string& json);
-    void raw(const std::vector<unsigned char>& jpeg);
+    void raw(double timestamp, const std::vector<unsigned char>& jpeg);
+
+    // How many metres one unit of the map is. 0 until the IMU has settled it, and always without one.
+    double metresPerUnit() const { return inertial ? (double) scale : 0; }
 
 private:
     struct Message
@@ -83,6 +92,15 @@ private:
     bool havePose = false;
     bool poseGood = false;
     float pose[16] = {};
+
+    // From DM-VIO's world, which has z up once there is an IMU, to the one described above.
+    dso::SO3 toWorld(const dso::SE3& camToWorld);
+    std::mutex worldMutex;
+    bool haveWorld = false;
+    dso::SO3 world;
+
+    std::atomic<bool> inertial{false};
+    std::atomic<double> scale{0};
 
     std::thread writer;
 };

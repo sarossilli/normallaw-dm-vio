@@ -16,7 +16,8 @@
 */
 
 // DM-VIO on a live camera, without a window: the result goes to live/server.py, which shows it in a browser.
-// Camera only for now. It never talks to the flight controller.
+// live/server.py also passes on the flight controller's IMU, if there is one. This never sends anything to the flight
+// controller.
 
 #include <atomic>
 #include <chrono>
@@ -33,12 +34,14 @@
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <unistd.h>
 
 #include "FullSystem/FullSystem.h"
 #include "dso/util/Undistort.h"
 #include "dso/util/globalCalib.h"
 #include "dso/util/settings.h"
 #include "live/CameraSource.h"
+#include "live/ImuStream.h"
 #include "live/StreamWrapper.h"
 #include "util/MainSettings.h"
 #include "util/SettingsUtil.h"
@@ -145,8 +148,8 @@ int main(int argc, char** argv)
     setvbuf(stdout, nullptr, _IOLBF, 0);
 
     std::string camera, files, tsFile;
-    int cameraWidth = 1280, cameraHeight = 800, start = 0, outFd = 1;
-    double cameraFps = 100, fps = 20, exposureMs = 0;
+    int cameraWidth = 1280, cameraHeight = 800, start = 0, outFd = 1, imuFd = -1;
+    double cameraFps = 100, fps = 20, exposureMs = 0, imuTimeShift = 0;
     bool rawOnly = false;
 
     dmvio::MainSettings mainSettings;
@@ -169,10 +172,13 @@ int main(int argc, char** argv)
     settings.registerArg("fps", fps);
     settings.registerArg("exposureMs", exposureMs); // 0 chooses it from the picture.
     settings.registerArg("outFd", outFd);           // Where the messages in StreamWrapper.h go.
+    settings.registerArg("imuFd", imuFd);           // Where motion samples come from, see ImuStream.h. -1 for none.
+    settings.registerArg("imuTimeShift", imuTimeShift); // Seconds to add to a picture's time to get the IMU's.
     settings.registerArg("rawOnly", rawOnly);       // Only pass on the camera's pictures, for calibrating.
     mainSettings.parseArguments(argc, argv, settings);
     disableAllDisplay = true;
-    setting_useIMU = false;
+    setting_useIMU = imuFd >= 0;
+    if(setting_useIMU && !mainSettings.imuCalibFile.empty()) imuCalibration.loadFromFile(mainSettings.imuCalibFile);
     setting_logStuff = false;
 
     std::signal(SIGUSR1, [](int) { restartRequested = true; });
@@ -193,6 +199,10 @@ int main(int argc, char** argv)
 
     dmvio::StreamWrapper stream(outFd);
 
+    // The camera's driver notes when a picture arrives. The middle of its exposure is when it was taken, give or take a
+    // constant, which imuTimeShift covers.
+    const auto taken = [&](const dmvio::RawFrame& raw) { return raw.timestamp - source->exposureTime() / 2 + imuTimeShift; };
+
     if(rawOnly)
     {
         Pacer pacer(fps);
@@ -200,7 +210,7 @@ int main(int argc, char** argv)
         try
         {
             while(source->next(raw))
-                if(pacer.wanted(raw.timestamp)) stream.raw(raw.bytes);
+                if(pacer.wanted(raw.timestamp)) stream.raw(taken(raw), raw.bytes);
         } catch(const std::exception& e)
         {
             std::cerr << "ERROR: " << e.what() << std::endl;
@@ -249,7 +259,7 @@ int main(int argc, char** argv)
                 if(image.cols != inWidth || image.rows != inHeight)
                     throw std::runtime_error("the lens calibration is for another picture size");
                 MinimalImageB view(inWidth, inHeight, image.data);
-                queue.push(Frame(undistort->undistort<unsigned char>(&view, 1.0f, raw.timestamp)));
+                queue.push(Frame(undistort->undistort<unsigned char>(&view, 1.0f, taken(raw))));
             }
         } catch(const std::exception& e)
         {
@@ -269,13 +279,31 @@ int main(int argc, char** argv)
     auto system = newSystem();
     stream.reset(); // Clears whatever a page still shows from an earlier run.
 
+    std::unique_ptr<dmvio::ImuStream> imu;
+    if(setting_useIMU) imu.reset(new dmvio::ImuStream(imuFd));
+    dmvio::IMUData motion;
+    bool imuStopped = false;
+
     Frame frame;
     double badSince = -1, reportAt = seconds() + 1, trackSum = 0, trackMax = 0;
     int id = 0, frames = 0, state = 0;
     while(queue.pop(frame, state == 0))
     {
+        bool gap = false;
+        if(imu)
+        {
+            const auto result = imu->until(frame->timestamp, motion);
+            if(result == dmvio::ImuStream::STOPPED)
+            {
+                std::cerr << "ERROR: the flight controller stopped sending motion data" << std::endl;
+                imuStopped = true;
+                break;
+            }
+            if(result == dmvio::ImuStream::TOO_EARLY) continue;
+            gap = result == dmvio::ImuStream::GAP;
+        }
         const double began = seconds();
-        system->addActiveFrame(frame.get(), id, nullptr, nullptr);
+        if(!gap) system->addActiveFrame(frame.get(), id, imu ? &motion : nullptr, nullptr);
         const double took = seconds() - began;
         trackSum += took;
         trackMax = std::max(trackMax, took);
@@ -288,19 +316,20 @@ int main(int argc, char** argv)
         ++id;
 
         // DSO only says it is lost when the numbers break. Long before that it can be guessing, for example when
-        // something covers the lens, and it does not find its place again by itself.
+        // something covers the lens, and it does not find its place again by itself. The IMU can bridge longer.
         const double now = frame->timestamp;
         if(state != 2) badSince = -1;
         else if(badSince < 0) badSince = now;
-        const bool guessing = badSince >= 0 && now - badSince > 1.0;
+        const bool guessing = badSince >= 0 && now - badSince > (stream.metresPerUnit() > 0 ? 3.0 : 1.0);
 
         const bool asked = restartRequested.exchange(false);
-        if(system->isLost || system->initFailed || setting_fullResetRequested || guessing || asked)
+        if(system->isLost || system->initFailed || setting_fullResetRequested || guessing || asked || gap)
         {
-            printf("RESTART: %s\n", asked ? "asked to" : state == 0 || system->initFailed ? "could not start" : "lost tracking");
+            printf("RESTART: %s\n", asked ? "asked to" : gap ? "motion data missing" : state == 0 || system->initFailed ? "could not start" : "lost tracking");
             system.reset();
             setting_fullResetRequested = false;
             stream.reset();
+            if(imu) imu->restart();
             system = newSystem();
             badSince = -1;
             state = 0;
@@ -314,13 +343,16 @@ int main(int argc, char** argv)
             std::ostringstream s;
             s << "{\"fps\":" << frames / span << ",\"trackMs\":" << trackSum / frames * 1000 << ",\"trackMaxMs\":"
               << trackMax * 1000 << ",\"dropped\":" << queue.dropped << ",\"exposure\":\"" << source->exposure()
-              << "\",\"width\":" << wG[0] << ",\"height\":" << hG[0] << "}";
+              << "\",\"width\":" << wG[0] << ",\"height\":" << hG[0];
+            if(imu) s << ",\"metresPerUnit\":" << stream.metresPerUnit();
+            s << "}";
             stream.status(s.str());
             reportAt = seconds() + 1;
             trackSum = trackMax = 0;
             frames = 0;
         }
     }
+    if(imuStopped) _exit(2); // The camera's thread is still busy, and there is nothing to save.
     capture.join();
     system.reset();
     return cameraFailed ? 2 : 0;

@@ -64,6 +64,7 @@
   <button id="reset">Reset view</button>
   <button id="restart">Restart tracking</button>
   <button id="calibrate">Calibrate lens</button>
+  <button id="calibrate-imu" hidden>Calibrate IMU</button>
 </header>
 <div id="note" hidden></div>
 <main>
@@ -81,18 +82,24 @@
   <section id="lens" hidden>
     <svg id="board" viewBox="0 0 10 7" shape-rendering="crispEdges" aria-label="Checkerboard"></svg>
     <div id="side">
-      <h2>Calibrate the lens</h2>
+      <h2 id="what">Calibrate the lens</h2>
       <canvas id="preview" width="640" height="400"></canvas>
       <div id="doing">
-        <ol>
+        <ol id="how-imu" hidden>
+          <li>Take the propellers off. Pick up the whole drone, with the camera and the flight controller both fixed to it.</li>
+          <li>Make this window full screen (F11) and the screen bright.</li>
+          <li>Point the camera at the board from about arm's length, so that all of it stays in the picture.</li>
+          <li>Keep turning the drone, smoothly and without stopping: nose up and down, nose left and right, and rolling side to side. About as fast as shaking your head slowly.</li>
+        </ol>
+        <ol id="how-lens">
           <li>Set the lens focus first. Changing it later means doing this again.</li>
           <li>Make this window full screen (F11) and the screen bright.</li>
           <li>Point the camera at the board, close enough that it fills about half the picture.</li>
           <li>Hold still for a moment, then move on. Put the board in every part of the picture, corners included, and look at it from the side, above and below.</li>
         </ol>
-        <div class="count"><span>Pictures taken</span><span id="n1"></span></div><progress id="p1"></progress>
-        <div class="count"><span>Taken at an angle</span><span id="n2"></span></div><progress id="p2"></progress>
-        <div class="count"><span>Parts of the picture covered</span><span id="n3"></span></div><progress id="p3"></progress>
+        <div class="count"><span id="l1"></span><span id="n1"></span></div><progress id="p1"></progress>
+        <div class="count"><span id="l2"></span><span id="n2"></span></div><progress id="p2"></progress>
+        <div class="count"><span id="l3"></span><span id="n3"></span></div><progress id="p3"></progress>
       </div>
       <p id="outcome"></p>
       <button id="finish" hidden>Finish with these</button>
@@ -119,6 +126,10 @@ function clearMap() {
   keyframes.clear();
   pathCount = 0; pathChanged = true; current = null; tracking = 0;
   obstacles = null;
+}
+
+function fromStart() {
+  return pathCount ? Math.hypot(...[0, 1, 2].map(i => path[3 * pathCount - 3 + i] - path[i])) : 0;
 }
 
 function addPath(x, y, z) {
@@ -211,7 +222,8 @@ async function listen() {
 
 // ---------------------------------------------------------------- words
 function showStatus() {
-  const s = status, calibrating = s.mode === "calibrate";
+  const s = status, calibrating = (s.mode || "").startsWith("calibrate");
+  const imu = s.imu && s.imu.state !== "none" ? s.imu : null, metres = s.inertial && s.metresPerUnit;
   let [text, color] = !connected ? ["No connection", "--bad"] : s.error ? ["Camera problem", "--bad"]
     : calibrating ? ["Calibrating", "--warn"]
     : [["Starting", "--warn"], ["Tracking", "--good"], ["Losing track", "--bad"]][tracking];
@@ -224,7 +236,11 @@ function showStatus() {
   if (deep && s.depth.fps) $("numbers").textContent += ` · depth ${s.depth.fps.toFixed(0)} per second, ${s.depth.ms.toFixed(0)} ms`;
   if (!deep) obstacles = null;
   $("depth").hidden = $("marks").hidden = !deep;
-  $("units").textContent = deep ? "Distances are guessed from the picture. Do not rely on them."
+  if (imu && !calibrating) $("numbers").textContent += ` · IMU ${imu.rate || 0} per second`;
+  if (metres && current) $("numbers").textContent += ` · ${(fromStart() * metres).toFixed(2)} m from start`;
+  $("numbers").textContent = $("numbers").textContent.replace(/^ · /, "");
+  $("units").textContent = metres ? "Size and distance from start are measured, with the IMU." + (deep ? " Distances to obstacles are guessed." : "")
+    : deep ? "Distances are guessed from the picture. Do not rely on them."
     : "No real units: a camera alone cannot tell size.";
   let note = "", bad = false;
   if (!connected) { note = "Cannot reach the Pi. Trying again every second."; bad = true; }
@@ -232,23 +248,41 @@ function showStatus() {
   else if (calibrating) note = "";
   else if (tracking === 0) note = "Move the camera slowly sideways, facing something with detail. Turning it on the spot is not enough.";
   else if (tracking === 2) note = "Point the camera back at something it has already seen. It starts again if it stays lost.";
+  else if (s.inertial && !metres) note = "Using the IMU, and working out the real size. Keep moving, with changes of speed and direction.";
   else if (s.calibrated === false) note = "The lens is not calibrated, so this uses a rough guess and the map may look bent. Press Calibrate lens when you are ready.";
+  else if (imu && imu.state !== "ready" && imu.state !== "waiting") note = {slow: `The flight controller sends only ${imu.rate} motion samples per second, and at least 90 are needed. Using the camera only.`,
+    silent: "The flight controller is connected but sends no motion data. Using the camera only."}[imu.state] || "";
+  else if (imu && imu.state === "ready" && !s.imuCalibrated) note = "The flight controller's IMU is connected. Press Calibrate IMU to start using it.";
   $("note").textContent = note; $("note").hidden = !note; $("note").className = bad ? "bad" : "";
   for (const id of ["follow", "reset", "restart", "calibrate"]) $(id).hidden = calibrating;
+  $("calibrate-imu").hidden = calibrating || !imu || imu.state !== "ready" || s.calibrated === false;
   $("lens").hidden = !calibrating;
   if (calibrating) showCalibration(s.calibration);
 }
 
 function showCalibration(c) {
-  const r = c && c.result, cells = c ? c.seen.flat() : [], covered = cells.filter(x => x).length;
+  const inertial = status.mode === "calibrate-imu";
+  if (c && !!c.turned !== inertial) c = null;      // left over from the other kind
+  $("what").textContent = inertial ? "Calibrate the IMU" : "Calibrate the lens";
+  $("how-imu").hidden = !inertial; $("how-lens").hidden = inertial;
+  ["Pictures taken", "Taken at an angle", "Parts of the picture covered"].forEach((text, i) =>
+    $("l" + (i + 1)).textContent = inertial ? ["Nose up and down", "Nose left and right", "Rolling"][i] : text);
+  const r = c && c.result, cells = c && c.seen ? c.seen.flat() : [], covered = cells.filter(x => x).length;
   $("doing").hidden = !!(c && (r || c.solving));
   const bar = (n, have, want) => {
     $("n" + n).textContent = c ? `${Math.min(have, want)} of ${want}` : "";
     $("p" + n).max = want || 1; $("p" + n).value = have || 0;
   };
-  bar(1, c && c.views, c && c.viewsWanted); bar(2, c && c.tilted, c && c.tiltedWanted); bar(3, covered, cells.length);
+  if (inertial) [1, 2, 3].forEach(n => {
+    bar(n, c && c.turned[n - 1], c && c.turnedWanted);
+    if (c) $("n" + n).textContent += "°";
+  });
+  else { bar(1, c && c.views, c && c.viewsWanted); bar(2, c && c.tilted, c && c.tiltedWanted); bar(3, covered, cells.length); }
   $("outcome").textContent = !c ? "" : c.solving ? "Working it out. This can take a minute."
     : !r ? (c.found ? "" : "No board in view.")
+    : inertial ? (r.good ? `Done and saved. The camera's direction is known to ${r.rotationErrorDeg.toFixed(2)}° and its delay to ${r.timeErrorMs.toFixed(1)} ms. Do this again if the camera moves on the frame.`
+      : r.why ? `That did not work: ${r.why}. Nothing was changed.`
+      : `Not good enough to use: camera and IMU disagree by ${r.typicalErrorDeg.toFixed(2)}° (wants under 1). Check that the camera cannot move on the frame, then try again. Nothing was changed.`)
     : r.good ? `Done and saved. Typical error ${r.rms.toFixed(2)} pixels, view ${r.fov.toFixed(0)}° wide.`
     : `Not good enough to use: typical error ${r.rms.toFixed(2)} pixels (wants under 0.6), focal length known to ${r.focalUncertaintyPct.toFixed(1)}% (wants 0.5). Try again, slower and with more angles. Nothing was changed.`;
   $("finish").hidden = !(c && !r && !c.solving && c.views >= 10);
@@ -423,7 +457,7 @@ function lines(vertices, color) {
 
 function render() {
   requestAnimationFrame(render);
-  if (status.mode === "calibrate") return;
+  if ((status.mode || "").startsWith("calibrate")) return;
   const ratio = window.devicePixelRatio || 1, w = Math.round(canvas.clientWidth * ratio), h = Math.round(canvas.clientHeight * ratio);
   if (!w || !h) return;
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -491,7 +525,9 @@ $("marks").onclick = () => { showMarks = !showMarks; $("marks").setAttribute("ar
 $("reset").onclick = () => { eye = structuredClone(START); setFollow(true); };
 $("picture").onclick = () => $("view").classList.toggle("big");
 $("restart").onclick = () => post("restart");
-$("calibrate").onclick = $("again").onclick = () => post("calibrate");
+$("calibrate").onclick = () => post("calibrate");
+$("calibrate-imu").onclick = () => post("calibrate-imu");
+$("again").onclick = () => post(status.mode);
 $("finish").onclick = () => post("finish");
 $("track").onclick = () => post("track");
 

@@ -93,6 +93,6 @@ FROM bench AS live
 RUN apt-get update && apt-get install -y --no-install-recommends python3-opencv \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /dmvio_live /usr/local/bin/
-COPY live/server.py live/calibrate.py live/index.html /opt/dmvio/live/
+COPY live/server.py live/calibrate.py live/calibrate_imu.py live/imu.py live/index.html /opt/dmvio/live/
 RUN ! ldd /usr/local/bin/dmvio_live | grep "not found"
 ENTRYPOINT ["python3", "/opt/dmvio/live/server.py"]
