@@ -419,14 +419,14 @@ class Newest:
 
 
 def fast_cores():
-    """The cores with the highest capacity: the four A76 on an RK3588."""
+    """The fast cores: the four A76 on an RK3588. Two of them can rate slightly below the others."""
     caps = {}
     for cpu in sorted(os.sched_getaffinity(0)):
         try:
             caps[cpu] = int(Path(f"/sys/devices/system/cpu/cpu{cpu}/cpu_capacity").read_text())
         except OSError:
             return sorted(os.sched_getaffinity(0))
-    return [c for c, v in caps.items() if v == max(caps.values())]
+    return [c for c, v in caps.items() if v >= 0.8 * max(caps.values())]
 
 
 class DepthSocket(threading.Thread):
